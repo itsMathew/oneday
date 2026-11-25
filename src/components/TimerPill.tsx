@@ -1,0 +1,263 @@
+import { useState, useRef, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { SessionState } from "../types";
+import {
+  HammerIcon,
+  BookOpenIcon,
+  GamepadIcon,
+  CoffeeIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+} from "./Icons";
+
+interface Props {
+  state: SessionState & { kind: "Active" };
+  onEndSession: () => void;
+  onTogglePause: () => void;
+  onExtendTarget: (minutes?: number) => void;
+  onSwitchCategory: (category: string) => void;
+}
+
+function formatTime(seconds: number): string {
+  const m = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const s = (seconds % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+const CATEGORY_CONFIG: Record<
+  string,
+  {
+    color: string;
+    bg: string;
+    border: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+  }
+> = {
+  Building: {
+    color: "#96521E",
+    bg: "#FBF3EB",
+    border: "#E8D3C0",
+    icon: HammerIcon,
+  },
+  Learning: {
+    color: "#1D6A4E",
+    bg: "#EDF7F1",
+    border: "#BDDCCB",
+    icon: BookOpenIcon,
+  },
+  Gaming: {
+    color: "#65408E",
+    bg: "#F5EFF9",
+    border: "#D6C4EB",
+    icon: GamepadIcon,
+  },
+  Chilling: {
+    color: "#A75D19",
+    bg: "#FCF4EB",
+    border: "#ECD4BC",
+    icon: CoffeeIcon,
+  },
+};
+
+const CATEGORIES = [
+  { id: "Building", label: "Building", icon: HammerIcon },
+  { id: "Learning", label: "Learning", icon: BookOpenIcon },
+  { id: "Gaming",   label: "Gaming",   icon: GamepadIcon },
+  { id: "Chilling", label: "Chilling", icon: CoffeeIcon },
+];
+
+export function TimerPill({
+  state,
+  onEndSession,
+  onTogglePause,
+  onExtendTarget,
+  onSwitchCategory,
+}: Props) {
+  const [isHovered, setIsHovered] = useState(false);
+  const [addedFeedback, setAddedFeedback] = useState(false);
+  const leaveTimerRef = useRef<number | null>(null);
+
+  const isPaused = Boolean(state.is_paused);
+  const currentCategory = state.intent_category;
+  const theme = CATEGORY_CONFIG[currentCategory] ?? {
+    color: "#655D4F",
+    bg: "#F4EFE6",
+    border: "#E6DFD2",
+    icon: HammerIcon,
+  };
+  const ActiveIcon = theme.icon;
+
+  const elapsed = state.elapsed_seconds;
+  const target = state.target_minutes * 60;
+  const progress = target > 0 ? Math.min(elapsed / target, 1) : 0;
+  const strokeOffset = 87.96 * (1 - progress);
+
+  const handleMouseEnter = () => {
+    if (leaveTimerRef.current) {
+      clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    // Expand hit-test region immediately (0ms, no OS window move/resize, zero blink)
+    invoke("set_pill_region_expanded").catch(() => {});
+    setIsHovered(true);
+  };
+
+  const handleMouseLeave = () => {
+    if (leaveTimerRef.current) {
+      clearTimeout(leaveTimerRef.current);
+    }
+    leaveTimerRef.current = window.setTimeout(() => {
+      setIsHovered(false);
+      // Wait for CSS morph contraction animation (260ms) before clipping hit-test region
+      window.setTimeout(() => {
+        invoke("set_pill_region_collapsed").catch(() => {});
+      }, 260);
+    }, 180);
+  };
+
+  const handleAddFiveMinutes = () => {
+    onExtendTarget(5);
+    setAddedFeedback(true);
+    window.setTimeout(() => setAddedFeedback(false), 1200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+    };
+  }, []);
+
+  return (
+    <div
+      className={`pill-morph-container ${isHovered ? "expanded" : "collapsed"}`}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      {/* ── Top Header Row (Always rendered, morphs smoothly) ── */}
+      <div
+        className="morph-header"
+        title={`${currentCategory} (${formatTime(elapsed)})`}
+      >
+        <div className="morph-gauge-wrapper">
+          <svg
+            className="morph-gauge-svg"
+            width="36"
+            height="36"
+            viewBox="0 0 36 36"
+          >
+            <circle cx="18" cy="18" r="14" className="gauge-track" />
+            <circle
+              cx="18"
+              cy="18"
+              r="14"
+              className="gauge-fill"
+              style={{
+                stroke: isPaused ? "#998F7E" : theme.color,
+                strokeDasharray: isPaused ? "4 2" : "87.96",
+                strokeDashoffset: target > 0 ? strokeOffset : 0,
+                opacity: target > 0 ? 1 : 0.6,
+              }}
+            />
+          </svg>
+          <div
+            className="morph-gauge-icon"
+            style={{ color: isPaused ? "#998F7E" : theme.color }}
+          >
+            <ActiveIcon size={14} />
+          </div>
+        </div>
+
+        <div className="morph-session-info">
+          <div className="morph-cat-row">
+            <span
+              className="morph-cat-name"
+              style={{ color: isPaused ? "#998F7E" : theme.color }}
+            >
+              {currentCategory}
+            </span>
+            {isPaused && <span className="morph-paused-badge">Paused</span>}
+          </div>
+          <span className="morph-time-text">
+            {formatTime(elapsed)}
+            {state.target_minutes > 0 ? ` / ${state.target_minutes}m` : ""}
+          </span>
+        </div>
+      </div>
+
+      {/* ── Expanded Content (Smoothly reveals on hover) ── */}
+      <div className="morph-expanded-body">
+        <div className="morph-divider" />
+
+        <div className="morph-section-label">Switch Activity</div>
+        <div className="morph-chip-grid">
+          {CATEGORIES.map(({ id, label, icon: Icon }) => {
+            const isCurrent = id === currentCategory;
+            const catCfg = CATEGORY_CONFIG[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`activity-chip ${isCurrent ? "current" : ""}`}
+                style={
+                  isCurrent
+                    ? {
+                        backgroundColor: catCfg.bg,
+                        borderColor: catCfg.border,
+                        color: catCfg.color,
+                      }
+                    : {}
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSwitchCategory(id);
+                }}
+              >
+                <Icon size={12} className="chip-icon" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="morph-bottom-actions">
+          <button
+            type="button"
+            className={`quick-action-btn ${isPaused ? "active-paused" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePause();
+            }}
+            title={isPaused ? "Resume focus timer" : "Pause focus timer"}
+          >
+            {isPaused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
+            <span>{isPaused ? "Resume" : "Pause"}</span>
+          </button>
+          <button
+            type="button"
+            className={`quick-action-btn ${addedFeedback ? "active-success" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleAddFiveMinutes();
+            }}
+            title="Add 5 minutes to duration"
+          >
+            <PlusIcon size={12} />
+            <span>{addedFeedback ? "+5m Added" : "+5m"}</span>
+          </button>
+          <button
+            type="button"
+            className="quick-action-btn danger"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEndSession();
+            }}
+            title="Stop session"
+          >
+            <span>End</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

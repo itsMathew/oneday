@@ -1,0 +1,85 @@
+[package]
+name = "focus"
+version = "0.1.0"
+description = "Lightweight Windows distraction & focus tracker"
+authors = ["focus"]
+edition = "2021"
+
+[lib]
+name = "focus_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# ── Tauri ────────────────────────────────────────────────────────────────────
+tauri = { version = "2", features = [
+    "tray-icon",
+] }
+
+# ── Async runtime ─────────────────────────────────────────────────────────────
+tokio = { version = "1", features = ["full"] }
+
+# ── Serialization ─────────────────────────────────────────────────────────────
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+
+# ── SQLite ────────────────────────────────────────────────────────────────────
+# `bundled` compiles SQLite from source — no system dependency required
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# ── Date/time ─────────────────────────────────────────────────────────────────
+chrono = { version = "0.4", features = ["serde"] }
+
+# ── Error handling ────────────────────────────────────────────────────────────
+anyhow = "1"
+
+# ── Raw window handle (for HWND extraction) ───────────────────────────────────
+raw-window-handle = "0.6"
+
+# ── HTTP client & URL helpers ──────────────────────────────────────────────
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url     = "2"
+
+# ── Windows APIs ─────────────────────────────────────────────────────────────
+# Only compiled on Windows targets
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+    # Core foundation types (HWND, WPARAM, LPARAM, etc.)
+    "Win32_Foundation",
+
+    # Accessibility / WinEvent hooks
+    "Win32_UI_Accessibility",
+
+    # Window messaging (GetMessageW, DispatchMessageW, SetWindowLongPtrW, etc.)
+    "Win32_UI_WindowsAndMessaging",
+
+    # Keyboard / mouse idle detection (GetLastInputInfo, LASTINPUTINFO)
+    "Win32_UI_Input_KeyboardAndMouse",
+
+    # Xbox/XInput controller state
+    "Win32_UI_Input_XboxController",
+
+    # Process information (OpenProcess, QueryFullProcessImageNameW)
+    "Win32_System_Threading",
+
+    # WTS session notifications (WTSRegisterSessionNotification)
+    "Win32_System_RemoteDesktop",
+
+    # GetTickCount
+    "Win32_System_SystemInformation",
+
+    # GDI (CreateRectRgn, SetWindowRgn)
+    "Win32_Graphics_Gdi",
+
+    # DWM (disable Windows 11 accent border on borderless window)
+    "Win32_Graphics_Dwm",
+
+    # Registry (Windows auto-start on boot)
+    "Win32_System_Registry",
+
+    # K32GetModuleFileNameExW (fallback)
+    "Win32_System_ProcessStatus",
+] }
+

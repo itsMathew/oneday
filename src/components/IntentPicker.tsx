@@ -1,0 +1,255 @@
+import { useEffect, useState } from "react";
+import type { LongTermGoal, UpcomingItem } from "../types";
+import {
+  FocusIcon,
+  HammerIcon,
+  BookOpenIcon,
+  GamepadIcon,
+  CoffeeIcon,
+  ArrowRightIcon,
+  CalendarIcon,
+  CheckSquareIcon,
+  HomeIcon,
+  ShieldAlertIcon,
+} from "./Icons";
+
+type Category = "Building" | "Learning" | "Gaming" | "Chilling";
+
+interface CategoryOption {
+  id: Category;
+  label: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+}
+
+const CATEGORIES: CategoryOption[] = [
+  { id: "Building", label: "Building", icon: HammerIcon },
+  { id: "Learning", label: "Learning", icon: BookOpenIcon },
+  { id: "Gaming",   label: "Gaming",   icon: GamepadIcon },
+  { id: "Chilling", label: "Chilling", icon: CoffeeIcon },
+];
+
+const TIME_PRESETS = [
+  { label: "25m", value: 25 },
+  { label: "45m", value: 45 },
+  { label: "90m", value: 90 },
+  { label: "Open", value: 0 },
+];
+
+interface Props {
+  upcomingItems: UpcomingItem[];
+  goals: LongTermGoal[];
+  prefill?: { category: string; label: string } | null;
+  onStart: (category: string, label: string, targetMinutes: number) => void;
+  onOpenDashboard: () => void;
+}
+
+export function IntentPicker({
+  upcomingItems,
+  goals,
+  prefill,
+  onStart,
+  onOpenDashboard,
+}: Props) {
+  const [category, setCategory] = useState<Category | null>(null);
+  const [label, setLabel] = useState("");
+  const [targetMinutes, setTargetMinutes] = useState<number | null>(25);
+  const [deterredByGoal, setDeterredByGoal] = useState<LongTermGoal | null>(null);
+  const [bypassedGoalIds, setBypassedGoalIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (prefill) {
+      if (
+        prefill.category === "Building" ||
+        prefill.category === "Learning" ||
+        prefill.category === "Gaming" ||
+        prefill.category === "Chilling"
+      ) {
+        setCategory(prefill.category);
+      }
+      setLabel(prefill.label);
+    }
+  }, [prefill]);
+
+  const handleSelectCategory = (cat: Category) => {
+    const matchingGoal = goals.find(
+      (g) =>
+        g.is_active &&
+        !bypassedGoalIds.includes(g.id) &&
+        g.deter_categories.some((d) => d.toLowerCase() === cat.toLowerCase())
+    );
+
+    setCategory(cat);
+    if (matchingGoal) {
+      setDeterredByGoal(matchingGoal);
+    } else {
+      setDeterredByGoal(null);
+    }
+  };
+
+  const handlePickUpcoming = (item: UpcomingItem) => {
+    setLabel(item.title);
+    const cat =
+      item.suggested_category === "Learning" ? "Learning" : "Building";
+    setCategory(cat);
+    setDeterredByGoal(null);
+  };
+
+  const handleAcceptGoalRedirect = () => {
+    if (!deterredByGoal) return;
+    onStart(
+      deterredByGoal.target_category,
+      deterredByGoal.title,
+      deterredByGoal.default_minutes
+    );
+  };
+
+  const handleBypassDeterrence = () => {
+    if (deterredByGoal) {
+      setBypassedGoalIds((prev) => [...prev, deterredByGoal.id]);
+    }
+    setDeterredByGoal(null);
+  };
+
+  const canStart = category !== null && targetMinutes !== null && !deterredByGoal;
+
+  return (
+    <div className="intent-picker">
+      <div className="picker-header">
+        <div className="picker-badge">
+          <FocusIcon size={16} />
+        </div>
+        <div className="picker-headings">
+          <h1 className="picker-title">One Day</h1>
+          <p className="picker-subtitle">Choose activity and target duration</p>
+        </div>
+        <button
+          type="button"
+          className="picker-dash-btn"
+          title="Open Dashboard"
+          onClick={onOpenDashboard}
+        >
+          <HomeIcon size={14} />
+        </button>
+      </div>
+
+      {/* ── Pending Google Tasks & Calendar Events ── */}
+      {upcomingItems.length > 0 && !deterredByGoal && (
+        <div className="picker-upcoming">
+          <div className="picker-section-label">Pending &amp; Upcoming</div>
+          <div className="picker-upcoming-list">
+            {upcomingItems.slice(0, 4).map((item) => {
+              const isPicked = label === item.title;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`picker-upcoming-chip${isPicked ? " selected" : ""}`}
+                  onClick={() => handlePickUpcoming(item)}
+                  title={`${item.title} (${item.when_label})`}
+                >
+                  {item.source === "task" ? (
+                    <CheckSquareIcon size={12} />
+                  ) : (
+                    <CalendarIcon size={12} />
+                  )}
+                  <span className="chip-title">{item.title}</span>
+                  <span className="chip-when">{item.when_label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── Long-Term Goal Deterrence Prompt ── */}
+      {deterredByGoal ? (
+        <div className="deterrence-banner">
+          <div className="deterrence-header">
+            <ShieldAlertIcon size={18} className="deterrence-icon" />
+            <div>
+              <div className="deterrence-title">
+                Remember your goal: {deterredByGoal.title}
+              </div>
+              <div className="deterrence-sub">
+                {deterredByGoal.description ||
+                  `You set a goal to work on ${deterredByGoal.title} whenever possible instead of ${category}.`}
+              </div>
+            </div>
+          </div>
+          <div className="deterrence-actions">
+            <button
+              type="button"
+              className="start-btn"
+              onClick={handleAcceptGoalRedirect}
+            >
+              <span>
+                Do {deterredByGoal.title} ({deterredByGoal.default_minutes}m)
+              </span>
+              <ArrowRightIcon size={14} />
+            </button>
+            <button
+              type="button"
+              className="deterrence-bypass-btn"
+              onClick={handleBypassDeterrence}
+            >
+              Continue with {category} anyway
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="picker-section-label">Category</div>
+          <div className="category-grid">
+            {CATEGORIES.map(({ id, label: catLabel, icon: Icon }) => {
+              const isSelected = category === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`category-pill cat-${id.toLowerCase()}${isSelected ? " selected" : ""}`}
+                  onClick={() => handleSelectCategory(id)}
+                >
+                  <Icon size={15} className="category-icon" />
+                  <span>{catLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="picker-section-label">Task (Optional)</div>
+          <input
+            className="label-input"
+            placeholder="e.g. Implement auth flow or review PRs"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            maxLength={60}
+          />
+
+          <div className="picker-section-label">Duration</div>
+          <div className="time-presets">
+            {TIME_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                className={`time-pill${targetMinutes === p.value ? " selected" : ""}`}
+                onClick={() => setTargetMinutes(p.value)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="start-btn"
+            disabled={!canStart}
+            onClick={() => canStart && onStart(category!, label, targetMinutes!)}
+          >
+            <span>Begin Session</span>
+            <ArrowRightIcon size={15} />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
