@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { SessionState } from "../types";
 import {
   HammerIcon,
@@ -35,27 +36,27 @@ const CATEGORY_CONFIG: Record<
   }
 > = {
   Building: {
-    color: "#96521E",
-    bg: "#FBF3EB",
-    border: "#E8D3C0",
+    color: "#15803D",
+    bg: "#ECFDF3",
+    border: "#BBF7D0",
     icon: HammerIcon,
   },
   Learning: {
-    color: "#1D6A4E",
-    bg: "#EDF7F1",
-    border: "#BDDCCB",
+    color: "#1D4ED8",
+    bg: "#EFF6FF",
+    border: "#BFDBFE",
     icon: BookOpenIcon,
   },
   Gaming: {
-    color: "#65408E",
-    bg: "#F5EFF9",
-    border: "#D6C4EB",
+    color: "#7E22CE",
+    bg: "#FAF5FF",
+    border: "#E9D5FF",
     icon: GamepadIcon,
   },
   Chilling: {
-    color: "#A75D19",
-    bg: "#FCF4EB",
-    border: "#ECD4BC",
+    color: "#C2410C",
+    bg: "#FFF7ED",
+    border: "#FED7AA",
     icon: CoffeeIcon,
   },
 };
@@ -123,10 +124,49 @@ export function TimerPill({
   };
 
   useEffect(() => {
+    const win = getCurrentWindow();
+    let saveTimer: number | null = null;
+    const unlistenPromise = win.onMoved(() => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        invoke("save_pill_position").catch(() => {});
+      }, 250);
+    });
     return () => {
       if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+      if (saveTimer) clearTimeout(saveTimer);
+      unlistenPromise.then((u) => u());
     };
   }, []);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let started = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (started) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
+        started = true;
+        cleanup();
+        getCurrentWindow()
+          .startDragging()
+          .then(() => invoke("save_pill_position").catch(() => {}))
+          .catch(() => {});
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
 
   return (
     <div
@@ -134,10 +174,11 @@ export function TimerPill({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      {/* ── Top Header Row (Always rendered, morphs smoothly) ── */}
+      {/* ── Top Header Row (Always rendered, morphs smoothly; drag to move) ── */}
       <div
         className="morph-header"
-        title={`${currentCategory} (${formatTime(elapsed)})`}
+        onPointerDown={handleHeaderPointerDown}
+        title={`${currentCategory} (${formatTime(elapsed)}) — drag to move`}
       >
         <div className="morph-gauge-wrapper">
           <svg

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>One Day — Intentional Focus &amp; Local Screen Time</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <style>
+      :root {
+        --bg: #f6f3ee;
+        --card: #fcfbf9;
+        --inset: #f3efe8;
+        --border: #e6e0d6;
+        --text: #221e19;
+        --muted: #655d4f;
+        --accent: #15803d;
+        --accent-bg: #ecfdf3;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 40px 24px 72px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 56px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        text-decoration: none;
+        color: var(--text);
+        font-weight: 700;
+        font-size: 18px;
+      }
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+      }
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      nav a:hover { color: var(--text); }
+      .hero {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 36px 32px;
+        margin-bottom: 24px;
+      }
+      .badge {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--accent-bg);
+        padding: 4px 10px;
+        border-radius: 99px;
+        margin-bottom: 14px;
+      }
+      h1 {
+        font-size: 32px;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        margin-bottom: 12px;
+      }
+      .lead {
+        color: var(--muted);
+        font-size: 16px;
+        max-width: 600px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 16px;
+        margin-bottom: 36px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .card h2 {
+        font-size: 15px;
+        margin-bottom: 6px;
+      }
+      .card p {
+        font-size: 14px;
+        color: var(--muted);
+      }
+      footer {
+        border-top: 1px solid var(--border);
+        padding-top: 20px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 13px;
+        color: var(--muted);
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      footer a { color: var(--text); text-decoration: none; font-weight: 500; }
+      footer a:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/">
+          <img src="/logo.svg" alt="One Day logo" />
+          <span>One Day</span>
+        </a>
+        <nav>
+          <a href="/privacy">Privacy Policy</a>
+        </nav>
+      </header>
+
+      <section class="hero">
+        <span class="badge">Local-First Focus Companion</span>
+        <h1>Stay intentional with your time, without giving up your data.</h1>
+        <p class="lead">
+          One Day pairs a lightweight Windows focus timer and screen-time tracker with a
+          local-only browser extension. Track where your day goes, block distracting tabs
+          when you drift, and launch focus sessions straight from your tasks.
+        </p>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <h2>Local-Only Screen Time</h2>
+          <p>
+            Active app and website usage stays strictly on your machine in a local SQLite
+            database—never uploaded to external analytics servers.
+          </p>
+        </div>
+        <div class="card">
+          <h2>Gentle Distraction Guard</h2>
+          <p>
+            Open a flagged site or app during work and One Day prompts you to close it,
+            snooze for 5 minutes, or switch intentionally into Chilling mode.
+          </p>
+        </div>
+        <div class="card">
+          <h2>Tasks &amp; Long-Term Goals</h2>
+          <p>
+            Organize daily tasks (with optional Google Tasks &amp; Calendar sync) and set
+            long-term goals that nudge you back when you get sidetracked.
+          </p>
+        </div>
+      </section>
+
+      <footer>
+        <span>One Day — Local Focus &amp; Screen Time</span>
+        <a href="/privacy">Privacy Policy</a>
+      </footer>
+    </div>
+  </body>
+</html>

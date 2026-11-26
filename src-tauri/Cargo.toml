@@ -1,12 +1,12 @@
 [package]
-name = "focus"
+name = "oneday"
 version = "0.1.0"
-description = "Lightweight Windows distraction & focus tracker"
-authors = ["focus"]
+description = "One Day — Lightweight Windows distraction & focus tracker"
+authors = ["oneday"]
 edition = "2021"
 
 [lib]
-name = "focus_lib"
+name = "oneday_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
@@ -41,6 +41,7 @@ raw-window-handle = "0.6"
 # ── HTTP client & URL helpers ──────────────────────────────────────────────
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 url     = "2"
+base64  = "0.22"
 
 # ── Windows APIs ─────────────────────────────────────────────────────────────
 # Only compiled on Windows targets
@@ -75,6 +76,10 @@ windows = { version = "0.58", features = [
 
     # DWM (disable Windows 11 accent border on borderless window)
     "Win32_Graphics_Dwm",
+
+    # File version info & Shell icons (app display name & icon extraction)
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
 
     # Registry (Windows auto-start on boot)
     "Win32_System_Registry",

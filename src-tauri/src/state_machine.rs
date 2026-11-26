@@ -1,6 +1,6 @@
 // state_machine.rs — Core focus state machine, timer tick, and category rules
 use crate::browser_listener::{BrowserActivity, BrowserMessage};
-use crate::db::AppUsageDelta;
+use crate::db::{upsert_website_metadata, AppUsageDelta, DbHandle};
 use crate::win32_watcher::WindowEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -58,6 +58,8 @@ pub enum EngineCommand {
     ExtendTarget(u32),
     SnoozeMinutes(u32),
     FlushUsage,
+    SnoozeBlocker(String),
+    ClearBlocker(String),
 }
 
 // ── Category rules ────────────────────────────────────────────────────────────
@@ -133,6 +135,7 @@ fn is_browser_exe(exe: &str) -> bool {
     matches!(
         exe.to_lowercase().as_str(),
         "chrome.exe"
+            | "chromium.exe"
             | "firefox.exe"
             | "zen.exe"
             | "zen-bin.exe"
@@ -144,7 +147,26 @@ fn is_browser_exe(exe: &str) -> bool {
             | "arc.exe"
             | "waterfox.exe"
             | "librewolf.exe"
+            | "floorp.exe"
+            | "thorium.exe"
+            | "helium.exe"
+            | "palemoon.exe"
+            | "seamonkey.exe"
+            | "sidekick.exe"
+            | "whale.exe"
     )
+}
+
+fn matches_distracting(set: &HashSet<String>, target: &str) -> bool {
+    if set.contains(target) {
+        return true;
+    }
+    if !target.ends_with(".exe") {
+        return set
+            .iter()
+            .any(|d| !d.ends_with(".exe") && target.ends_with(&format!(".{d}")));
+    }
+    false
 }
 
 // ── Shared mutable engine state ───────────────────────────────────────────────
@@ -163,15 +185,24 @@ pub struct EngineInner {
     pub snooze_seconds: u32,           // seconds left in a snooze
     pub gaming_ping_seconds: u32,      // counter for 45-min gaming pings
     pub current_exe: String,           // currently focused executable name
+    pub current_hwnd: isize,           // currently focused window handle
+    pub current_pid: u32,              // currently focused process id
+    pub offending_hwnd: isize,         // hwnd of app that triggered blocker
+    pub offending_pid: u32,            // pid of app that triggered blocker
     pub current_domain: Option<String>, // active website domain from browser extension
     pub domain_updated_at: Option<Instant>,
     pub is_user_afk: bool,             // whether user is currently AFK
     pub pending_usage: HashMap<(String, String), i64>,
     pub usage_tick_counter: u32,
+    pub distracting_set: Arc<Mutex<HashSet<String>>>,
+    pub blocker_candidate: Option<(String, Instant)>,
+    pub blocker_snoozed_until: HashMap<String, Instant>,
+    pub active_blocker_target: Option<String>,
+    pub blocker_paused_target: Option<String>,
 }
 
 impl EngineInner {
-    fn new() -> Self {
+    fn new(distracting_set: Arc<Mutex<HashSet<String>>>) -> Self {
         Self {
             state: SessionState::Unassigned,
             session_id: None,
@@ -185,11 +216,20 @@ impl EngineInner {
             snooze_seconds: 0,
             gaming_ping_seconds: 0,
             current_exe: String::new(),
+            current_hwnd: 0,
+            current_pid: 0,
+            offending_hwnd: 0,
+            offending_pid: 0,
             current_domain: None,
             domain_updated_at: None,
             is_user_afk: false,
             pending_usage: HashMap::new(),
             usage_tick_counter: 0,
+            distracting_set,
+            blocker_candidate: None,
+            blocker_snoozed_until: HashMap::new(),
+            active_blocker_target: None,
+            blocker_paused_target: None,
         }
     }
 
@@ -218,9 +258,11 @@ pub fn spawn_engine(
     mut cmd_rx: mpsc::Receiver<EngineCommand>,
     event_tx: mpsc::Sender<FocusEvent>,
     usage_tx: mpsc::Sender<Vec<AppUsageDelta>>,
+    distracting_set: Arc<Mutex<HashSet<String>>>,
+    db: DbHandle,
     tauri_app: tauri::AppHandle,
 ) -> SharedState {
-    let inner = Arc::new(Mutex::new(EngineInner::new()));
+    let inner = Arc::new(Mutex::new(EngineInner::new(distracting_set)));
     let inner_clone = inner.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -242,7 +284,7 @@ pub fn spawn_engine(
                 Some(msg) = browser_rx.recv() => {
                     match msg {
                         BrowserMessage::Live(activity) => {
-                            handle_browser_activity(&inner_clone, activity, &event_tx).await;
+                            handle_browser_activity(&inner_clone, activity, &event_tx, &db).await;
                         }
                         BrowserMessage::OfflineBatch(items) => {
                             let deltas: Vec<AppUsageDelta> = items
@@ -281,7 +323,7 @@ async fn handle_tick(
     usage_tx: &mpsc::Sender<Vec<AppUsageDelta>>,
     app: &tauri::AppHandle,
 ) {
-    let (emit_state, emit_distraction, emit_gaming_ping, usage_batch) = {
+    let (emit_state, emit_distraction, emit_gaming_ping, usage_batch, blocker_prompt) = {
         let mut s = inner.lock().unwrap();
 
         // Advance snooze
@@ -290,7 +332,12 @@ async fn handle_tick(
         }
 
         // Track per-app time spent locally all the time whenever user is not AFK
-        if !s.is_user_afk && !s.current_exe.is_empty() {
+        let mut active_tracked_key: Option<String> = None;
+        let has_fresh_domain = s
+            .domain_updated_at
+            .map_or(false, |t| t.elapsed().as_secs() < 60)
+            && s.current_domain.is_some();
+        if !s.is_user_afk && (!s.current_exe.is_empty() || has_fresh_domain) {
             let bucket = if s.is_paused {
                 Some("Unassigned".to_string())
             } else {
@@ -302,7 +349,7 @@ async fn handle_tick(
                 }
             };
             if let Some(cat) = bucket {
-                let tracked_key = if is_browser_exe(&s.current_exe) {
+                let tracked_key = if s.current_exe.is_empty() || is_browser_exe(&s.current_exe) {
                     let fresh = s
                         .domain_updated_at
                         .map_or(false, |t| t.elapsed().as_secs() < 300);
@@ -316,8 +363,72 @@ async fn handle_tick(
                 } else {
                     s.current_exe.clone()
                 };
-                *s.pending_usage.entry((tracked_key, cat)).or_insert(0) += 1;
+                if !tracked_key.is_empty() {
+                    active_tracked_key = Some(tracked_key.clone());
+                    *s.pending_usage.entry((tracked_key, cat)).or_insert(0) += 1;
+                }
             }
+        }
+
+        // Always-on distracting app/website blocker check (except when explicitly Gaming/Chilling or AFK)
+        let allow_blocker = !s.is_user_afk
+            && match &s.state {
+                SessionState::Active { intent_category, .. } => {
+                    !matches!(intent_category.as_str(), "Gaming" | "Chilling")
+                }
+                SessionState::AFK => false,
+                _ => true,
+            };
+
+        let mut blocker_prompt: Option<(String, bool)> = None;
+        if let Some(ref paused_target) = s.blocker_paused_target {
+            let still_in_target = active_tracked_key.as_deref().map_or(false, |k| {
+                let kl = k.to_lowercase();
+                kl == *paused_target
+                    || (!paused_target.ends_with(".exe")
+                        && kl.ends_with(&format!(".{paused_target}")))
+            });
+            if !still_in_target && !s.is_user_afk {
+                s.blocker_paused_target = None;
+                s.is_paused = false;
+            }
+        }
+        if allow_blocker {
+            if let Some(key) = active_tracked_key {
+                let lower = key.to_lowercase();
+                let is_distracting = {
+                    let set = s.distracting_set.lock().unwrap();
+                    matches_distracting(&set, &lower)
+                };
+                let is_snoozed = s
+                    .blocker_snoozed_until
+                    .get(&lower)
+                    .map_or(false, |until| Instant::now() < *until);
+
+                if is_distracting && !is_snoozed && s.active_blocker_target.as_deref() != Some(&lower) {
+                    match &s.blocker_candidate {
+                        Some((cand, started)) if cand == &lower => {
+                            if started.elapsed().as_secs() >= 3 {
+                                s.blocker_candidate = None;
+                                s.active_blocker_target = Some(lower.clone());
+                                s.offending_hwnd = s.current_hwnd;
+                                s.offending_pid = s.current_pid;
+                                let is_web = !lower.ends_with(".exe");
+                                blocker_prompt = Some((lower, is_web));
+                            }
+                        }
+                        _ => {
+                            s.blocker_candidate = Some((lower, Instant::now()));
+                        }
+                    }
+                } else if !is_distracting || is_snoozed {
+                    s.blocker_candidate = None;
+                    s.active_blocker_target = None;
+                }
+            }
+        } else {
+            s.blocker_candidate = None;
+            s.active_blocker_target = None;
         }
 
         s.usage_tick_counter += 1;
@@ -372,14 +483,27 @@ async fn handle_tick(
                     *is_paused = paused;
                 }
 
-                (true, distraction_fired, gaming_ping, usage_batch)
+                (true, distraction_fired, gaming_ping, usage_batch, blocker_prompt)
             }
-            _ => (false, false, false, usage_batch),
+            _ => (false, false, false, usage_batch, blocker_prompt),
         }
     };
 
     if !usage_batch.is_empty() {
         let _ = usage_tx.send(usage_batch).await;
+    }
+
+    if let Some((target, is_website)) = blocker_prompt {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_always_on_top(true);
+            let _ = w.unminimize();
+            let _ = w.show();
+        }
+        let _ = app.emit(
+            "blocker-prompt",
+            serde_json::json!({ "target": target, "is_website": is_website }),
+        );
     }
 
     if emit_state {
@@ -441,12 +565,14 @@ async fn handle_window_event(
         return;
     }
 
-    // Track latest active foreground executable & clear AFK flag
+    // Track latest active foreground executable & clear AFK flag (ignore One Day's own window)
     {
         let mut s = inner.lock().unwrap();
         s.is_user_afk = false;
-        if !ev.exe_name.trim().is_empty() {
+        if ev.process_id != std::process::id() && !ev.exe_name.trim().is_empty() {
             s.current_exe = ev.exe_name.clone();
+            s.current_hwnd = ev.hwnd;
+            s.current_pid = ev.process_id;
         }
     }
 
@@ -528,6 +654,7 @@ async fn handle_browser_activity(
     inner: &SharedState,
     activity: BrowserActivity,
     event_tx: &mpsc::Sender<FocusEvent>,
+    db: &DbHandle,
 ) {
     let cleaned = activity
         .domain
@@ -536,6 +663,10 @@ async fn handle_browser_activity(
         .strip_prefix("www.")
         .map(|s| s.to_string())
         .unwrap_or_else(|| activity.domain.trim().to_lowercase());
+
+    if !cleaned.is_empty() && activity.is_active != Some(false) {
+        upsert_website_metadata(db, &cleaned, &activity.title, &activity.favicon_url);
+    }
 
     let should_log = {
         let mut s = inner.lock().unwrap();
@@ -587,6 +718,9 @@ async fn handle_command(
                 s.session_id = Some(session_id);
                 s.elapsed_seconds = 0;
                 s.is_paused = false;
+                s.blocker_paused_target = None;
+                s.blocker_candidate = None;
+                s.active_blocker_target = None;
                 s.grace_countdown = None;
                 s.offending_app = None;
                 s.snooze_seconds = 0;
@@ -603,6 +737,7 @@ async fn handle_command(
                 s.session_id = None;
                 s.elapsed_seconds = 0;
                 s.is_paused = false;
+                s.blocker_paused_target = None;
             }
             emit_state_update(inner, app);
         }
@@ -677,6 +812,7 @@ async fn handle_command(
             {
                 let mut s = inner.lock().unwrap();
                 s.is_paused = !s.is_paused;
+                s.blocker_paused_target = None;
                 s.grace_countdown = None;
                 let paused = s.is_paused;
                 if let SessionState::Active { ref mut is_paused, .. } = s.state {
@@ -722,6 +858,40 @@ async fn handle_command(
             if !batch.is_empty() {
                 let _ = usage_tx.send(batch).await;
             }
+        }
+
+        EngineCommand::SnoozeBlocker(target) => {
+            let mut changed_pause = false;
+            {
+                let mut s = inner.lock().unwrap();
+                let key = target.trim().to_lowercase();
+                s.blocker_snoozed_until
+                    .insert(key.clone(), Instant::now() + Duration::from_secs(5 * 60));
+                s.blocker_candidate = None;
+                s.active_blocker_target = None;
+
+                if matches!(s.state, SessionState::Active { .. }) && !s.is_paused {
+                    s.is_paused = true;
+                    s.blocker_paused_target = Some(key);
+                    if let SessionState::Active { ref mut is_paused, .. } = s.state {
+                        *is_paused = true;
+                    }
+                    changed_pause = true;
+                }
+            }
+            if changed_pause {
+                emit_state_update(inner, app);
+            }
+        }
+
+        EngineCommand::ClearBlocker(target) => {
+            let mut s = inner.lock().unwrap();
+            let key = target.trim().to_lowercase();
+            // Short 5s cooldown so the window/tab finishes closing without re-firing
+            s.blocker_snoozed_until
+                .insert(key, Instant::now() + Duration::from_secs(5));
+            s.blocker_candidate = None;
+            s.active_blocker_target = None;
         }
     }
 }

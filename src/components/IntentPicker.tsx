@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
+import logoUrl from "../../Logo SVG.svg";
 import type { LongTermGoal, UpcomingItem } from "../types";
 import {
-  FocusIcon,
   HammerIcon,
   BookOpenIcon,
   GamepadIcon,
@@ -115,8 +115,8 @@ export function IntentPicker({
   return (
     <div className="intent-picker">
       <div className="picker-header">
-        <div className="picker-badge">
-          <FocusIcon size={16} />
+        <div className="picker-badge dash-brand-badge">
+          <img src={logoUrl} alt="One Day" className="dash-brand-logo" />
         </div>
         <div className="picker-headings">
           <h1 className="picker-title">One Day</h1>

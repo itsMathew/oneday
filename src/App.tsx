@@ -5,6 +5,14 @@ import { Dashboard } from "./components/Dashboard";
 import { IntentPicker } from "./components/IntentPicker";
 import { TimerPill } from "./components/TimerPill";
 import { NudgeCard } from "./components/NudgeCard";
+import { BlockerCard } from "./components/BlockerCard";
+import {
+  DEMO_GOALS,
+  DEMO_RECENT_SESSIONS,
+  DEMO_TODAY_USAGE,
+  DEMO_UPCOMING_ITEMS,
+  OnboardingTour,
+} from "./components/OnboardingTour";
 import type {
   AppMode,
   GoogleStatus,
@@ -19,8 +27,9 @@ import type {
 
 const DEFAULT_GOOGLE_STATUS: GoogleStatus = {
   connected: false,
-  backend_url: "http://127.0.0.1:8787",
+  backend_url: "https://oneday-backend.mathew2103.workers.dev",
   user_email: null,
+  is_dev: false,
 };
 
 export default function App() {
@@ -49,7 +58,16 @@ export default function App() {
   const [todayUsage, setTodayUsage] = useState<TodayUsageReport | null>(null);
   const [ignoredUpcoming, setIgnoredUpcoming] = useState<IgnoredUpcomingItem[]>([]);
   const [ignoredScreentime, setIgnoredScreentime] = useState<IgnoredScreentimeApp[]>([]);
+  const [distractingItems, setDistractingItems] = useState<string[]>([]);
+  const [neutralItems, setNeutralItems] = useState<string[]>([]);
+  const [blockerTarget, setBlockerTarget] = useState<{
+    target: string;
+    isWebsite: boolean;
+  } | null>(null);
   const [autostart, setAutostart] = useState<boolean>(true);
+  const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
+  const [onboardingTab, setOnboardingTab] = useState<"overview" | "sessions" | "goals">("overview");
   const [pickerPrefill, setPickerPrefill] = useState<{
     category: string;
     label: string;
@@ -57,37 +75,52 @@ export default function App() {
 
   const refreshDashboardData = useCallback(async () => {
     try {
-      const [gStatus, goalList, sessions, usage, ignUpcoming, ignApps, autoEnabled] =
-        await Promise.all([
-          invoke<GoogleStatus>("get_google_status"),
-          invoke<LongTermGoal[]>("get_goals"),
-          invoke<SessionSummary[]>("get_recent_sessions"),
-          invoke<TodayUsageReport>("get_today_usage"),
-          invoke<IgnoredUpcomingItem[]>("get_ignored_upcoming_items"),
-          invoke<IgnoredScreentimeApp[]>("get_ignored_screentime_apps"),
-          invoke<boolean>("get_autostart"),
-        ]);
+      const [
+        gStatus,
+        goalList,
+        sessions,
+        usage,
+        ignUpcoming,
+        ignApps,
+        distracting,
+        neutral,
+        items,
+        autoEnabled,
+        trayEnabled,
+        onboarded,
+      ] = await Promise.all([
+        invoke<GoogleStatus>("get_google_status"),
+        invoke<LongTermGoal[]>("get_goals"),
+        invoke<SessionSummary[]>("get_recent_sessions"),
+        invoke<TodayUsageReport>("get_today_usage"),
+        invoke<IgnoredUpcomingItem[]>("get_ignored_upcoming_items"),
+        invoke<IgnoredScreentimeApp[]>("get_ignored_screentime_apps"),
+        invoke<string[]>("get_distracting_items"),
+        invoke<string[]>("get_neutral_items").catch(() => [] as string[]),
+        invoke<UpcomingItem[]>("get_upcoming_items").catch((err) => {
+          setGoogleError(String(err));
+          return [] as UpcomingItem[];
+        }),
+        invoke<boolean>("get_autostart"),
+        invoke<boolean>("get_close_to_tray"),
+        invoke<boolean>("get_onboarding_completed"),
+      ]);
       setGoogleStatus(gStatus);
       setGoals(goalList);
       setRecentSessions(sessions);
       setTodayUsage(usage);
       setIgnoredUpcoming(ignUpcoming);
       setIgnoredScreentime(ignApps);
+      setDistractingItems(distracting);
+      setNeutralItems(neutral);
+      setUpcomingItems(items);
       setAutostart(autoEnabled);
-
-      if (gStatus.connected) {
-        setLoadingGoogle(true);
+      setCloseToTray(trayEnabled);
+      if (!onboarded) {
+        setShowOnboarding(true);
+      }
+      if (!gStatus.connected) {
         setGoogleError(null);
-        try {
-          const items = await invoke<UpcomingItem[]>("get_upcoming_items");
-          setUpcomingItems(items);
-        } catch (err) {
-          setGoogleError(String(err));
-        } finally {
-          setLoadingGoogle(false);
-        }
-      } else {
-        setUpcomingItems([]);
       }
     } catch {
       // ignore initial load errors
@@ -101,7 +134,8 @@ export default function App() {
         | "resize_window_dashboard"
         | "resize_window_intent"
         | "resize_window_pill"
-        | "resize_window_nudge",
+        | "resize_window_nudge"
+        | "resize_window_blocker",
       beforeSwitch?: () => Promise<void> | void
     ) => {
       const seq = ++transitionSeqRef.current;
@@ -177,6 +211,17 @@ export default function App() {
       });
     });
 
+    const p6 = listen<{ target: string; is_website: boolean }>(
+      "blocker-prompt",
+      (ev) => {
+        setBlockerTarget({
+          target: ev.payload.target,
+          isWebsite: ev.payload.is_website,
+        });
+        transitionTo("blocker-card", "resize_window_blocker");
+      }
+    );
+
     // Pull current state on mount
     invoke<SessionState>("get_session_state")
       .then((state) => {
@@ -197,6 +242,7 @@ export default function App() {
       p3.then((f) => f());
       p4.then((f) => f());
       p5.then((f) => f());
+      p6.then((f) => f());
     };
   }, [refreshDashboardData, transitionTo]);
 
@@ -276,11 +322,19 @@ export default function App() {
     setAutostart(res);
   }, []);
 
+  const handleToggleCloseToTray = useCallback(async (enabled: boolean) => {
+    const res = await invoke<boolean>("set_close_to_tray", { enabled });
+    setCloseToTray(res);
+  }, []);
+
   const handleSaveGoogleConfig = useCallback(async (backendUrl: string) => {
     setGoogleError(null);
     await invoke("save_google_config", { backendUrl });
     const status = await invoke<GoogleStatus>("get_google_status");
     setGoogleStatus(status);
+    if (!status.connected) {
+      setUpcomingItems([]);
+    }
   }, []);
 
   const handleConnectGoogle = useCallback(async () => {
@@ -300,9 +354,12 @@ export default function App() {
 
   const handleDisconnectGoogle = useCallback(async () => {
     await invoke("disconnect_google");
-    const status = await invoke<GoogleStatus>("get_google_status");
+    const [status, items] = await Promise.all([
+      invoke<GoogleStatus>("get_google_status"),
+      invoke<UpcomingItem[]>("get_upcoming_items").catch(() => [] as UpcomingItem[]),
+    ]);
     setGoogleStatus(status);
-    setUpcomingItems([]);
+    setUpcomingItems(items);
     setGoogleError(null);
   }, []);
 
@@ -407,6 +464,89 @@ export default function App() {
     }).catch(() => {});
   }, []);
 
+  const handleAddLocalTask = useCallback(
+    async (title: string, category: string) => {
+      const created = await invoke<UpcomingItem>("add_local_task", {
+        title,
+        category,
+      });
+      setUpcomingItems((prev) => {
+        const next = [created, ...prev];
+        invoke("save_upcoming_order", {
+          order: next.map((i) => i.id),
+        }).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleAddDistractingItem = useCallback(async (name: string) => {
+    const updated = await invoke<string[]>("add_distracting_item", { name });
+    setDistractingItems(updated);
+  }, []);
+
+  const handleRemoveDistractingItem = useCallback(async (name: string) => {
+    const updated = await invoke<string[]>("remove_distracting_item", { name });
+    setDistractingItems(updated);
+  }, []);
+
+  const handleAddNeutralItem = useCallback(async (name: string) => {
+    const updated = await invoke<string[]>("add_neutral_item", { name });
+    setNeutralItems(updated);
+    const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
+    if (usage) setTodayUsage(usage);
+  }, []);
+
+  const handleRemoveNeutralItem = useCallback(async (name: string) => {
+    const updated = await invoke<string[]>("remove_neutral_item", { name });
+    setNeutralItems(updated);
+    const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
+    if (usage) setTodayUsage(usage);
+  }, []);
+
+  const handleRenameSession = useCallback(async (sessionId: number, label: string) => {
+    await invoke("rename_session", { sessionId, label });
+    const sessions = await invoke<SessionSummary[]>("get_recent_sessions").catch(() => null);
+    if (sessions) setRecentSessions(sessions);
+  }, []);
+
+  const handleCloseDistractingTarget = useCallback(async () => {
+    const t = blockerTarget?.target;
+    if (t) {
+      await invoke("close_distracting_target", { target: t }).catch(() => {});
+    }
+    setBlockerTarget(null);
+    if (sessionState?.kind === "Active") {
+      await transitionTo("timer-pill", "resize_window_pill");
+    } else {
+      await transitionTo("dashboard", "resize_window_dashboard", () => {
+        refreshDashboardData();
+      });
+    }
+  }, [blockerTarget, sessionState, transitionTo, refreshDashboardData]);
+
+  const handleSnoozeDistractingTarget = useCallback(async () => {
+    const t = blockerTarget?.target;
+    if (t) {
+      await invoke("snooze_distracting_target", { target: t }).catch(() => {});
+    }
+    setBlockerTarget(null);
+    if (sessionState?.kind === "Active") {
+      await transitionTo("timer-pill", "resize_window_pill");
+    } else {
+      await transitionTo("dashboard", "resize_window_dashboard", () => {
+        refreshDashboardData();
+      });
+    }
+  }, [blockerTarget, sessionState, transitionTo, refreshDashboardData]);
+
+  const handleChillFromBlocker = useCallback(async () => {
+    const t = blockerTarget?.target;
+    setBlockerTarget(null);
+    await handleStart("Chilling", t || "Chilling", 25);
+  }, [blockerTarget, handleStart]);
+
   const handleOpenPicker = useCallback(
     (prefill?: { category: string; label: string }) => {
       transitionTo("intent-picker", "resize_window_intent", () => {
@@ -422,6 +562,21 @@ export default function App() {
     });
   }, [refreshDashboardData, transitionTo]);
 
+  const handleFinishOnboarding = useCallback(async () => {
+    setShowOnboarding(false);
+    setOnboardingTab("overview");
+    await invoke("set_onboarding_completed", { completed: true }).catch(() => {});
+  }, []);
+
+  const handleReplayOnboarding = useCallback(() => {
+    setOnboardingTab("overview");
+    setShowOnboarding(true);
+  }, []);
+
+  const hasWebsitesTracked = Boolean(
+    todayUsage?.apps.some((a) => !a.exe_name.toLowerCase().endsWith(".exe") && a.exe_name.includes("."))
+  );
+
   const isCentered = mode === "intent-picker" || mode === "dashboard";
 
   return (
@@ -431,34 +586,55 @@ export default function App() {
       }`}
     >
       {mode === "dashboard" && (
-        <Dashboard
-          googleStatus={googleStatus}
-          upcomingItems={upcomingItems}
-          loadingGoogle={loadingGoogle}
-          googleError={googleError}
-          goals={goals}
-          recentSessions={recentSessions}
-          todayUsage={todayUsage}
-          ignoredUpcoming={ignoredUpcoming}
-          ignoredScreentime={ignoredScreentime}
-          autostart={autostart}
-          onToggleAutostart={handleToggleAutostart}
-          onSaveGoogleConfig={handleSaveGoogleConfig}
-          onConnectGoogle={handleConnectGoogle}
-          onDisconnectGoogle={handleDisconnectGoogle}
-          onRefreshUpcoming={handleRefreshUpcoming}
-          onAddGoal={handleAddGoal}
-          onToggleGoal={handleToggleGoal}
-          onDeleteGoal={handleDeleteGoal}
-          onToggleAppProductive={handleToggleAppProductive}
-          onIgnoreUpcoming={handleIgnoreUpcoming}
-          onRestoreUpcoming={handleRestoreUpcoming}
-          onIgnoreScreentime={handleIgnoreScreentime}
-          onRestoreScreentime={handleRestoreScreentime}
-          onReorderUpcoming={handleReorderUpcoming}
-          onOpenPicker={handleOpenPicker}
-          onQuickStart={handleStart}
-        />
+        <>
+          <Dashboard
+            googleStatus={googleStatus}
+            upcomingItems={showOnboarding ? DEMO_UPCOMING_ITEMS : upcomingItems}
+            loadingGoogle={loadingGoogle}
+            googleError={googleError}
+            goals={showOnboarding ? DEMO_GOALS : goals}
+            recentSessions={showOnboarding ? DEMO_RECENT_SESSIONS : recentSessions}
+            todayUsage={showOnboarding ? DEMO_TODAY_USAGE : todayUsage}
+            ignoredUpcoming={ignoredUpcoming}
+            ignoredScreentime={ignoredScreentime}
+            distractingItems={distractingItems}
+            neutralItems={neutralItems}
+            autostart={autostart}
+            closeToTray={closeToTray}
+            forcedTab={showOnboarding ? onboardingTab : undefined}
+            onReplayOnboarding={handleReplayOnboarding}
+            onToggleAutostart={handleToggleAutostart}
+            onToggleCloseToTray={handleToggleCloseToTray}
+            onSaveGoogleConfig={handleSaveGoogleConfig}
+            onConnectGoogle={handleConnectGoogle}
+            onDisconnectGoogle={handleDisconnectGoogle}
+            onRefreshUpcoming={handleRefreshUpcoming}
+            onAddGoal={handleAddGoal}
+            onToggleGoal={handleToggleGoal}
+            onDeleteGoal={handleDeleteGoal}
+            onToggleAppProductive={handleToggleAppProductive}
+            onIgnoreUpcoming={handleIgnoreUpcoming}
+            onRestoreUpcoming={handleRestoreUpcoming}
+            onIgnoreScreentime={handleIgnoreScreentime}
+            onRestoreScreentime={handleRestoreScreentime}
+            onAddDistractingItem={handleAddDistractingItem}
+            onRemoveDistractingItem={handleRemoveDistractingItem}
+            onAddNeutralItem={handleAddNeutralItem}
+            onRemoveNeutralItem={handleRemoveNeutralItem}
+            onRenameSession={handleRenameSession}
+            onReorderUpcoming={handleReorderUpcoming}
+            onAddLocalTask={handleAddLocalTask}
+            onOpenPicker={handleOpenPicker}
+            onQuickStart={handleStart}
+          />
+          {showOnboarding && (
+            <OnboardingTour
+              hasWebsitesTracked={hasWebsitesTracked}
+              onStepTabChange={setOnboardingTab}
+              onFinish={handleFinishOnboarding}
+            />
+          )}
+        </>
       )}
 
       {mode === "intent-picker" && (
@@ -503,6 +679,19 @@ export default function App() {
           onSwitchChilling={handleSwitchChilling}
           onSnooze={handleSnooze}
           onClose={handleCollapse}
+        />
+      )}
+
+      {mode === "blocker-card" && blockerTarget && (
+        <BlockerCard
+          target={blockerTarget.target}
+          isWebsite={blockerTarget.isWebsite}
+          suggestedTask={
+            upcomingItems[0]?.title || goals.find((g) => g.is_active)?.title
+          }
+          onCloseTarget={handleCloseDistractingTarget}
+          onRemindLater={handleSnoozeDistractingTarget}
+          onChillMode={handleChillFromBlocker}
         />
       )}
     </div>

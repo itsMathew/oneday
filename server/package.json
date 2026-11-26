@@ -1,21 +1,20 @@
 {
-  "name": "focus-google-backend",
+  "name": "oneday-backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.7",
-    "dotenv": "^16.4.7",
     "hono": "^4.6.16"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "@cloudflare/workers-types": "^5.20261125.1",
+    "typescript": "^5.7.2",
+    "wrangler": "^4.168.0"
   }
 }

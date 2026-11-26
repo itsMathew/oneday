@@ -1,0 +1,4 @@
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+# Optional: defaults to <request-origin>/auth/google/callback if omitted
+GOOGLE_REDIRECT_URI=http://127.0.0.1:8787/auth/google/callback

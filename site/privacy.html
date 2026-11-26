@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — One Day</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <style>
+      :root {
+        --bg: #f6f3ee;
+        --card: #fcfbf9;
+        --border: #e6e0d6;
+        --text: #221e19;
+        --muted: #655d4f;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 740px;
+        margin: 0 auto;
+        padding: 40px 24px 72px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 36px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        text-decoration: none;
+        color: var(--text);
+        font-weight: 700;
+        font-size: 18px;
+      }
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+      }
+      .back {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .back:hover { color: var(--text); }
+      article {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 32px;
+      }
+      h1 {
+        font-size: 26px;
+        margin-bottom: 6px;
+      }
+      .updated {
+        font-size: 13px;
+        color: var(--muted);
+        margin-bottom: 24px;
+      }
+      h2 {
+        font-size: 16px;
+        margin-top: 24px;
+        margin-bottom: 8px;
+      }
+      p, ul {
+        font-size: 14.5px;
+        color: var(--muted);
+      }
+      ul {
+        padding-left: 20px;
+        margin-top: 6px;
+      }
+      li { margin-bottom: 6px; }
+      code {
+        background: #f3efe8;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 13px;
+        color: var(--text);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/">
+          <img src="/logo.svg" alt="One Day logo" />
+          <span>One Day</span>
+        </a>
+        <a class="back" href="/">← Back to Home</a>
+      </header>
+
+      <article>
+        <h1>Privacy Policy</h1>
+        <p class="updated">Last updated: November 26, 2026</p>
+
+        <p>
+          One Day is built with a local-first architecture. We do not sell your data,
+          run third-party trackers or ads, or upload your browsing or app usage history
+          to remote servers.
+        </p>
+
+        <h2>1. One Day Browser Extension</h2>
+        <p>
+          The One Day Website Activity Tracker extension reads the active tab&apos;s
+          domain, title, and favicon URL only when a browser window is in focus.
+        </p>
+        <ul>
+          <li>
+            <strong>Local-only transmission:</strong> Activity data is sent exclusively
+            to <code>http://127.0.0.1:47321</code> on your own computer so the One Day
+            desktop app can display your daily screen time and trigger distraction prompts.
+          </li>
+          <li>
+            <strong>Offline buffering:</strong> If the desktop app is closed, domain
+            durations are temporarily buffered in your browser&apos;s local extension
+            storage (<code>storage.local</code>) and cleared as soon as they sync locally.
+          </li>
+          <li>
+            <strong>No remote servers:</strong> The extension never transmits browsing
+            activity to any external server or third party. You can pause tracking at any
+            time from the extension popup.
+          </li>
+        </ul>
+
+        <h2>2. One Day Desktop App</h2>
+        <p>
+          All focus sessions, screen-time logs, goals, local tasks, and app/site rules are
+          stored locally on your device in SQLite.
+        </p>
+
+        <h2>3. Optional Google Tasks &amp; Calendar Sync</h2>
+        <p>
+          If you explicitly choose to connect your Google account, One Day uses Google
+          OAuth (read-only access to Google Tasks and Google Calendar) solely to display
+          your upcoming tasks and events inside the app. You can disconnect at any time
+          from the dashboard.
+        </p>
+
+        <h2>4. Contact</h2>
+        <p>
+          If you have any questions about this policy or how One Day handles data, please
+          reach out via the support link on the store listing.
+        </p>
+      </article>
+    </div>
+  </body>
+</html>

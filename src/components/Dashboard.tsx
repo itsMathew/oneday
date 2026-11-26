@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import logoUrl from "../../Logo SVG.svg";
 import type {
   GoogleStatus,
   IgnoredScreentimeApp,
@@ -14,11 +15,8 @@ import {
   CalendarIcon,
   CheckIcon,
   CheckSquareIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
   ClockIcon,
   ClockOffIcon,
-  FocusIcon,
   GlobeIcon,
   GripVerticalIcon,
   MinimizeIcon,
@@ -42,8 +40,14 @@ interface Props {
   todayUsage: TodayUsageReport | null;
   ignoredUpcoming: IgnoredUpcomingItem[];
   ignoredScreentime: IgnoredScreentimeApp[];
+  distractingItems: string[];
+  neutralItems?: string[];
   autostart: boolean;
+  closeToTray: boolean;
+  forcedTab?: "overview" | "sessions" | "goals" | "settings";
+  onReplayOnboarding?: () => void;
   onToggleAutostart: (enabled: boolean) => void;
+  onToggleCloseToTray: (enabled: boolean) => void;
   onSaveGoogleConfig: (backendUrl: string) => Promise<void>;
   onConnectGoogle: () => Promise<void>;
   onDisconnectGoogle: () => Promise<void>;
@@ -62,7 +66,13 @@ interface Props {
   onRestoreUpcoming: (itemId: string) => Promise<void>;
   onIgnoreScreentime: (exeName: string) => Promise<void>;
   onRestoreScreentime: (exeName: string) => Promise<void>;
+  onAddDistractingItem: (name: string) => Promise<void>;
+  onRemoveDistractingItem: (name: string) => Promise<void>;
+  onAddNeutralItem?: (name: string) => Promise<void>;
+  onRemoveNeutralItem?: (name: string) => Promise<void>;
+  onRenameSession?: (sessionId: number, label: string) => Promise<void>;
   onReorderUpcoming: (reordered: UpcomingItem[]) => Promise<void>;
+  onAddLocalTask: (title: string, category: string) => Promise<void>;
   onOpenPicker: (prefill?: { category: string; label: string }) => void;
   onQuickStart: (category: string, label: string, minutes: number) => void;
 }
@@ -86,8 +96,14 @@ export function Dashboard({
   todayUsage,
   ignoredUpcoming,
   ignoredScreentime,
+  distractingItems,
+  neutralItems = [],
   autostart,
+  closeToTray,
+  forcedTab,
+  onReplayOnboarding,
   onToggleAutostart,
+  onToggleCloseToTray,
   onSaveGoogleConfig,
   onConnectGoogle,
   onDisconnectGoogle,
@@ -100,25 +116,96 @@ export function Dashboard({
   onRestoreUpcoming,
   onIgnoreScreentime,
   onRestoreScreentime,
+  onAddDistractingItem,
+  onRemoveDistractingItem,
+  onAddNeutralItem,
+  onRemoveNeutralItem,
+  onRenameSession,
   onReorderUpcoming,
+  onAddLocalTask,
   onOpenPicker,
   onQuickStart,
 }: Props) {
-  const [activeTab, setActiveTab] = useState<"overview" | "goals" | "settings">("overview");
+  const [activeTabState, setActiveTabState] = useState<
+    "overview" | "sessions" | "goals" | "settings"
+  >("overview");
+  const activeTab = forcedTab ?? activeTabState;
+  const setActiveTab = setActiveTabState;
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const dragStateRef = useRef<{ from: number | null; over: number | null }>({
+    from: null,
+    over: null,
+  });
+  const upcomingRef = useRef(upcomingItems);
+  upcomingRef.current = upcomingItems;
 
-  const moveUpcomingItem = (fromIdx: number, toIdx: number) => {
-    if (toIdx < 0 || toIdx >= upcomingItems.length || fromIdx === toIdx) return;
-    const next = [...upcomingItems];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    onReorderUpcoming(next);
+  const [localTaskTitle, setLocalTaskTitle] = useState("");
+  const [localTaskCat, setLocalTaskCat] = useState("Building");
+  const [newDistractName, setNewDistractName] = useState("");
+  const [newNeutralName, setNewNeutralName] = useState("");
+  const [showOtherApps, setShowOtherApps] = useState(false);
+  const [quickCat, setQuickCat] = useState<"Building" | "Learning" | "Gaming" | "Chilling">("Building");
+  const [quickMins, setQuickMins] = useState<number>(25);
+  const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
+  const [editingSessionLabel, setEditingSessionLabel] = useState("");
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (dragStateRef.current.from === null) return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const row = el?.closest("[data-task-idx]") as HTMLElement | null;
+      if (row) {
+        const idx = Number(row.dataset.taskIdx);
+        if (!Number.isNaN(idx) && dragStateRef.current.over !== idx) {
+          dragStateRef.current.over = idx;
+          setDragOverIdx(idx);
+        }
+      }
+    };
+
+    const handlePointerUp = () => {
+      const { from, over } = dragStateRef.current;
+      if (from !== null && over !== null && from !== over) {
+        const next = [...upcomingRef.current];
+        const [moved] = next.splice(from, 1);
+        if (moved) {
+          next.splice(over, 0, moved);
+          onReorderUpcoming(next);
+        }
+      }
+      dragStateRef.current = { from: null, over: null };
+      setDraggedIdx(null);
+      setDragOverIdx(null);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, [onReorderUpcoming]);
+
+  const startTaskDrag = (idx: number, e: React.PointerEvent) => {
+    // Do not start drag if clicking a button inside the row
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    dragStateRef.current = { from: idx, over: idx };
+    setDraggedIdx(idx);
+    setDragOverIdx(idx);
+  };
+
+  const handleCreateLocalTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localTaskTitle.trim()) return;
+    await onAddLocalTask(localTaskTitle.trim(), localTaskCat);
+    setLocalTaskTitle("");
   };
   const [showBackendConfig, setShowBackendConfig] = useState(false);
-  const [backendUrl, setBackendUrl] = useState(
-    googleStatus.backend_url || "http://127.0.0.1:8787"
-  );
+  const [backendUrl, setBackendUrl] = useState(googleStatus.backend_url || "");
   const [savingConfig, setSavingConfig] = useState(false);
 
   const [showAddGoal, setShowAddGoal] = useState(false);
@@ -137,7 +224,7 @@ export function Dashboard({
   const handleSaveBackendUrl = async () => {
     setSavingConfig(true);
     try {
-      await onSaveGoogleConfig(backendUrl.trim() || "http://127.0.0.1:8787");
+      await onSaveGoogleConfig(backendUrl.trim());
       setShowBackendConfig(false);
     } finally {
       setSavingConfig(false);
@@ -166,56 +253,53 @@ export function Dashboard({
       {/* ── Top Titlebar ── */}
       <header className="dash-header" data-tauri-drag-region>
         <div className="dash-brand" data-tauri-drag-region>
-          <div className="picker-badge">
-            <FocusIcon size={16} />
+          <div className="picker-badge dash-brand-badge">
+            <img src={logoUrl} alt="One Day" className="dash-brand-logo" />
           </div>
           <div data-tauri-drag-region>
             <h1 className="dash-title" data-tauri-drag-region>
               One Day
             </h1>
-            <p className="dash-subtitle" data-tauri-drag-region>
-              Plan your session &amp; protect long-term goals
-            </p>
           </div>
-
-          <nav className="dash-nav">
-            <button
-              type="button"
-              className={`dash-nav-btn${activeTab === "overview" ? " active" : ""}`}
-              onClick={() => setActiveTab("overview")}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              className={`dash-nav-btn${activeTab === "goals" ? " active" : ""}`}
-              onClick={() => setActiveTab("goals")}
-            >
-              <span>Long-Term Goals</span>
-            </button>
-            <button
-              type="button"
-              className={`dash-nav-btn${activeTab === "settings" ? " active" : ""}`}
-              onClick={() => setActiveTab("settings")}
-            >
-              <span>Settings</span>
-            </button>
-          </nav>
         </div>
 
-        <div className="dash-header-actions">
-          <label className="autostart-toggle" title="Open One Day automatically when Windows starts">
-            <input
-              type="checkbox"
-              checked={autostart}
-              onChange={(e) => onToggleAutostart(e.target.checked)}
-            />
-            <span>Open on boot</span>
-          </label>
+        <nav className="dash-nav">
+          <button
+            type="button"
+            className={`dash-nav-btn${activeTab === "overview" ? " active" : ""}`}
+            onClick={() => setActiveTab("overview")}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            data-tour="sessions-tab"
+            className={`dash-nav-btn${activeTab === "sessions" ? " active" : ""}`}
+            onClick={() => setActiveTab("sessions")}
+          >
+            Sessions
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-btn${activeTab === "goals" ? " active" : ""}`}
+            onClick={() => setActiveTab("goals")}
+          >
+            Goals
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-btn${activeTab === "settings" ? " active" : ""}`}
+            onClick={() => setActiveTab("settings")}
+          >
+            Settings
+          </button>
+        </nav>
 
+        <div className="dash-header-actions">
           <button
             type="button"
             className="dash-primary-btn"
+            data-tour="start-focus-btn"
             onClick={() => onOpenPicker()}
           >
             <span>Start Focus</span>
@@ -246,15 +330,28 @@ export function Dashboard({
       {/* ── Page Content ── */}
       {activeTab === "overview" ? (
         <div className="dash-grid">
-          {/* ── Left Column: Google Tasks & Calendar ── */}
-          <section className="dash-col">
-            <div className="dash-card dash-card-grow">
+          {/* ── Right Column: Tasks ── */}
+          <section className="dash-col dash-col-tasks">
+            <div className="dash-card dash-card-grow" data-tour="tasks-card">
             <div className="card-header">
               <div className="card-title-group">
-                <CalendarIcon size={16} />
-                <h2>Google Tasks &amp; Calendar</h2>
+                <CalendarIcon size={15} />
+                <h2>Tasks</h2>
               </div>
               <div className="card-actions">
+                {googleStatus.is_dev && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Dev: Switch Backend URL"
+                    onClick={() => {
+                      setBackendUrl(googleStatus.backend_url);
+                      setShowBackendConfig((v) => !v);
+                    }}
+                  >
+                    <SettingsIcon size={13} />
+                  </button>
+                )}
                 {googleStatus.connected ? (
                   <>
                     <button
@@ -277,11 +374,11 @@ export function Dashboard({
                 ) : (
                   <button
                     type="button"
-                    className="icon-btn"
-                    title="Configure Hono Backend URL"
-                    onClick={() => setShowBackendConfig((v) => !v)}
+                    className="dash-secondary-btn small"
+                    disabled={loadingGoogle}
+                    onClick={() => onConnectGoogle()}
                   >
-                    <SettingsIcon size={13} />
+                    {loadingGoogle ? "Connecting..." : "Connect Google"}
                   </button>
                 )}
               </div>
@@ -290,100 +387,137 @@ export function Dashboard({
             {googleStatus.user_email && googleStatus.connected && (
               <div className="google-account-bar">
                 <span className="status-dot connected" />
-                <span>Connected as {googleStatus.user_email}</span>
+                <CheckSquareIcon size={12} />
+                <span>Synced with {googleStatus.user_email}</span>
               </div>
             )}
 
             {googleError && <div className="dash-error">{googleError}</div>}
 
-            {(!googleStatus.connected || showBackendConfig) && (
-              <div className="google-setup-box">
-                {showBackendConfig ? (
-                  <div className="oauth-form">
-                    <p className="setup-hint">
-                      Hono OAuth Backend URL (defaults to <code>http://127.0.0.1:8787</code>):
-                    </p>
-                    <input
-                      className="dash-input"
-                      placeholder="http://127.0.0.1:8787"
-                      value={backendUrl}
-                      onChange={(e) => setBackendUrl(e.target.value)}
-                    />
-                    <div className="oauth-btn-row">
-                      <button
-                        type="button"
-                        className="dash-primary-btn"
-                        disabled={savingConfig}
-                        onClick={handleSaveBackendUrl}
-                      >
-                        {savingConfig ? "Saving..." : "Save Backend URL"}
-                      </button>
-                      <button
-                        type="button"
-                        className="dash-secondary-btn"
-                        onClick={() => setShowBackendConfig(false)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
+            {googleStatus.is_dev && showBackendConfig && (
+              <div className="google-setup-box" style={{ marginBottom: 10 }}>
+                <div className="oauth-form">
+                  <p className="setup-hint">
+                    <strong>Dev Only:</strong> Override backend URL (leave empty to use hosted default):
+                  </p>
+                  <input
+                    className="dash-input"
+                    placeholder="http://127.0.0.1:8787"
+                    value={backendUrl}
+                    onChange={(e) => setBackendUrl(e.target.value)}
+                  />
+                  <div className="oauth-btn-row">
+                    <button
+                      type="button"
+                      className="dash-primary-btn"
+                      disabled={savingConfig}
+                      onClick={handleSaveBackendUrl}
+                    >
+                      {savingConfig ? "Saving..." : "Save Dev URL"}
+                    </button>
+                    <button
+                      type="button"
+                      className="dash-secondary-btn"
+                      onClick={() => {
+                        setBackendUrl("");
+                        onSaveGoogleConfig("").then(() => setShowBackendConfig(false));
+                      }}
+                    >
+                      Reset to Hosted
+                    </button>
+                    <button
+                      type="button"
+                      className="dash-secondary-btn"
+                      onClick={() => setShowBackendConfig(false)}
+                    >
+                      Cancel
+                    </button>
                   </div>
-                ) : (
-                  <div className="connect-prompt">
-                    <p className="setup-hint">
-                      Sign in with Google via your Hono backend ({googleStatus.backend_url}) to sync pending Tasks and Calendar events.
-                    </p>
-                    <div className="oauth-btn-row">
-                      <button
-                        type="button"
-                        className="dash-primary-btn"
-                        disabled={loadingGoogle}
-                        onClick={() => onConnectGoogle()}
-                      >
-                        {loadingGoogle ? "Waiting for browser..." : "Connect Google Account"}
-                      </button>
-                      <button
-                        type="button"
-                        className="dash-secondary-btn"
-                        onClick={() => setShowBackendConfig(true)}
-                      >
-                        Backend URL
-                      </button>
-                    </div>
-                  </div>
-                )}
+                </div>
               </div>
             )}
 
-            {googleStatus.connected && !showBackendConfig && (
+            {/* ── Compact Quick Start Bar ── */}
+            <div className="quick-start-bar">
+              <div className="quick-cats">
+                {(["Building", "Learning", "Gaming", "Chilling"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`quick-cat-pill cat-${cat.toLowerCase()}${
+                      quickCat === cat ? " active" : ""
+                    }`}
+                    onClick={() => setQuickCat(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+              <div className="quick-dur-row">
+                <div className="quick-durs">
+                  {[
+                    { label: "25m", mins: 25 },
+                    { label: "45m", mins: 45 },
+                    { label: "Open", mins: 0 },
+                  ].map((d) => (
+                    <button
+                      key={d.label}
+                      type="button"
+                      className={`quick-dur-btn${quickMins === d.mins ? " active" : ""}`}
+                      onClick={() => setQuickMins(d.mins)}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="quick-go-btn"
+                  onClick={() => onQuickStart(quickCat, "", quickMins)}
+                >
+                  <PlayIcon size={11} />
+                  <span>Go</span>
+                </button>
+              </div>
+            </div>
+
+            {/* ── Quick Add Task ── */}
+              <form className="local-task-form" onSubmit={handleCreateLocalTask}>
+                <input
+                  className="dash-input"
+                  placeholder="Add a task..."
+                  value={localTaskTitle}
+                  onChange={(e) => setLocalTaskTitle(e.target.value)}
+                  maxLength={80}
+                />
+                <select
+                  className="dash-select local-task-cat"
+                  value={localTaskCat}
+                  onChange={(e) => setLocalTaskCat(e.target.value)}
+                >
+                  <option value="Building">Building</option>
+                  <option value="Learning">Learning</option>
+                </select>
+                <button
+                  type="submit"
+                  className="dash-primary-btn"
+                  disabled={!localTaskTitle.trim()}
+                >
+                  <PlusIcon size={13} />
+                </button>
+              </form>
+
               <div className="upcoming-list">
                 {loadingGoogle && upcomingItems.length === 0 ? (
-                  <div className="empty-state">Syncing tasks &amp; calendar...</div>
+                  <div className="empty-state">Syncing...</div>
                 ) : upcomingItems.length === 0 ? (
-                  <div className="empty-state">
-                    No pending tasks or upcoming events in the next 7 days.
-                  </div>
+                  <div className="empty-state">No tasks yet.</div>
                 ) : (
                   upcomingItems.map((item, idx) => (
                     <div
                       key={item.id}
-                      draggable
-                      onDragStart={() => setDraggedIdx(idx)}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        if (dragOverIdx !== idx) setDragOverIdx(idx);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (draggedIdx !== null) {
-                          moveUpcomingItem(draggedIdx, idx);
-                        }
-                        setDraggedIdx(null);
-                        setDragOverIdx(null);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedIdx(null);
-                        setDragOverIdx(null);
-                      }}
+                      data-task-idx={idx}
+                      onPointerDown={(e) => startTaskDrag(idx, e)}
                       className={`upcoming-item${
                         draggedIdx === idx ? " dragging" : ""
                       }${dragOverIdx === idx && draggedIdx !== idx ? " drag-over" : ""}`}
@@ -392,60 +526,49 @@ export function Dashboard({
                         <GripVerticalIcon size={12} />
                       </span>
                       <div className="upcoming-icon">
-                        {item.source === "task" ? (
-                          <CheckSquareIcon size={14} />
-                        ) : (
+                        {item.source === "calendar" ? (
                           <CalendarIcon size={14} />
+                        ) : (
+                          <CheckSquareIcon size={14} />
                         )}
                       </div>
                       <div className="upcoming-body">
                         <div className="upcoming-title">{item.title}</div>
                         <div className="upcoming-meta">
-                          <span className={`source-tag ${item.source}`}>
-                            {item.source === "task" ? "Task" : "Calendar"}
+                          <span
+                            className={`task-logged-meta${
+                              (item.logged_secs ?? 0) > 0 ? " has-time" : ""
+                            }`}
+                          >
+                            {(item.logged_secs ?? 0) > 0
+                              ? `${formatDuration(item.logged_secs!)} logged`
+                              : "New"}
                           </span>
-                          <span>{item.when_label}</span>
+                          {item.source === "calendar" && item.when_label && (
+                            <span>· {item.when_label}</span>
+                          )}
                         </div>
                       </div>
                       <div className="upcoming-actions">
-                        <div className="upcoming-move-btns">
-                          <button
-                            type="button"
-                            className="upcoming-move-btn"
-                            title="Move up"
-                            disabled={idx === 0}
-                            onClick={() => moveUpcomingItem(idx, idx - 1)}
-                          >
-                            <ChevronUpIcon size={11} />
-                          </button>
-                          <button
-                            type="button"
-                            className="upcoming-move-btn"
-                            title="Move down"
-                            disabled={idx === upcomingItems.length - 1}
-                            onClick={() => moveUpcomingItem(idx, idx + 1)}
-                          >
-                            <ChevronDownIcon size={11} />
-                          </button>
-                        </div>
                         <button
                           type="button"
                           className="pick-item-btn"
-                          title="Pick this task for your focus session"
+                          title="Start 25m focus session on this task"
                           onClick={() =>
-                            onOpenPicker({
-                              category: item.suggested_category,
-                              label: item.title,
-                            })
+                            onQuickStart(item.suggested_category, item.title, 25)
                           }
                         >
-                          <span>Pick</span>
+                          <span>Start</span>
                           <ArrowRightIcon size={12} />
                         </button>
                         <button
                           type="button"
                           className="upcoming-ignore-btn"
-                          title="Ignore this item"
+                          title={
+                            item.source === "local"
+                              ? "Remove local task"
+                              : "Ignore this item"
+                          }
                           onClick={() => onIgnoreUpcoming(item)}
                         >
                           <XIcon size={12} />
@@ -455,189 +578,369 @@ export function Dashboard({
                   ))
                 )}
               </div>
-            )}
           </div>
         </section>
 
-        {/* ── Right Column: Today's App Time + Recent Sessions ── */}
-        <section className="dash-col">
-          <div className="dash-card dash-card-grow">
+        {/* ── Left Column: Screen Time (dominant) ── */}
+        <section className="dash-col dash-col-usage">
+          <div className="dash-card dash-card-grow" data-tour="usage-card">
             <div className="card-header compact">
               <div className="card-title-group">
                 <ClockIcon size={15} />
-                <h2>Today&apos;s App &amp; Web Time</h2>
+                <h2>Screen Time</h2>
               </div>
-              <span className="local-badge" title="Stored locally in SQLite only; ready for LAN P2P sync">
-                Local only · LAN-ready
-              </span>
+              {todayUsage && todayUsage.total_tracked_secs > 0 && (
+                <span className="muted-count">
+                  {formatDuration(todayUsage.total_tracked_secs)} today
+                </span>
+              )}
             </div>
 
             {!todayUsage || todayUsage.apps.length === 0 ? (
-              <div className="empty-state compact">
-                App &amp; website time is being tracked locally as you work.
+              <div className="empty-state">
+                Tracking your active apps &amp; websites.
               </div>
             ) : (
               <>
                 {(() => {
                   const topApp = todayUsage.apps[0];
                   const activeGoal = goals.find((g) => g.is_active);
-                  const reclaimableSecs = todayUsage.non_productive_secs;
+                  const distractingSecs = todayUsage.distracting_secs ?? 0;
                   const topDistraction = todayUsage.apps.find(
-                    (a) => a.leisure_secs + a.distracted_secs > 0
+                    (a) =>
+                      a.classification === "distracting" ||
+                      distractingItems.includes(a.exe_name.toLowerCase())
                   );
+                  const frag = todayUsage.fragmentation;
                   const pendingTask = upcomingItems[0];
+                  const targetLabel = pendingTask?.title || activeGoal?.title;
 
                   return (
                     <div className="usage-insight-box">
                       <div className="usage-summary-row">
                         <span className="usage-pill-stat">
-                          Most time: <strong>{topApp.exe_name}</strong> ({formatDuration(topApp.total_secs)})
+                          Most time: <strong>{topApp.display_name || topApp.exe_name}</strong> ({formatDuration(topApp.total_secs)})
                         </span>
                         <span className="usage-pill-stat productive">
                           Productive: {formatDuration(todayUsage.productive_secs)}
                         </span>
                       </div>
 
-                      {reclaimableSecs >= 60 && (activeGoal || pendingTask) && (
+                      {distractingSecs >= 900 ? (
                         <div className="what-could-do">
                           <ShieldAlertIcon size={14} className="what-icon" />
                           <div className="what-text">
-                            You spent{" "}
-                            <strong>{formatDuration(reclaimableSecs)}</strong>{" "}
+                            <strong>{formatDuration(distractingSecs)}</strong> on{" "}
                             {topDistraction
-                              ? `mostly in ${topDistraction.exe_name}`
-                              : "unassigned / leisure"}
-                            .{" "}
-                            {activeGoal ? (
-                              <>
-                                That could have been{" "}
-                                <strong>
-                                  {(
-                                    reclaimableSecs /
-                                    Math.max(1, activeGoal.default_minutes * 60)
-                                  ).toFixed(1)}
-                                  × {activeGoal.title}
-                                </strong>
-                                {pendingTask
-                                  ? ` or "${pendingTask.title}"`
-                                  : ""}
-                                .
-                              </>
-                            ) : pendingTask ? (
-                              <>
-                                You could have tackled{" "}
-                                <strong>{pendingTask.title}</strong>.
-                              </>
-                            ) : null}
+                              ? topDistraction.display_name || topDistraction.exe_name
+                              : "distracting sites"}{" "}
+                            today.
+                            {targetLabel
+                              ? ` Ready to jump back into "${targetLabel}"?`
+                              : " Ready to lock back in?"}
                           </div>
-                          {activeGoal && (
+                          {(pendingTask || activeGoal) && (
                             <button
                               type="button"
                               className="what-cta"
                               onClick={() =>
-                                onQuickStart(
-                                  activeGoal.target_category,
-                                  activeGoal.title,
-                                  activeGoal.default_minutes
-                                )
+                                pendingTask
+                                  ? onQuickStart(
+                                      pendingTask.suggested_category,
+                                      pendingTask.title,
+                                      25
+                                    )
+                                  : activeGoal &&
+                                    onQuickStart(
+                                      activeGoal.target_category,
+                                      activeGoal.title,
+                                      activeGoal.default_minutes
+                                    )
                               }
                             >
-                              Do now
+                              Focus now
                             </button>
                           )}
                         </div>
-                      )}
+                      ) : frag ? (
+                        <div className="what-could-do">
+                          <ClockIcon size={14} className="what-icon" />
+                          <div className="what-text">
+                            You switched out of <strong>{frag.primary_app}</strong>{" "}
+                            {frag.switches} times in 20m — longest uninterrupted streak:{" "}
+                            <strong>{formatDuration(frag.longest_streak_secs)}</strong>.
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })()}
 
                 <div className="usage-bars">
-                  {todayUsage.apps.map((app) => {
+                  {(() => {
                     const maxSecs = todayUsage.apps[0].total_secs || 1;
-                    const pct = Math.max(4, Math.round((app.total_secs / maxSecs) * 100));
-                    const isProd = app.productive_secs >= app.leisure_secs + app.distracted_secs;
-                    const isWebsite = !app.exe_name.toLowerCase().endsWith(".exe");
-                    const isExplicitProd = app.is_productive_override === true;
-                    return (
-                      <div key={app.exe_name} className="usage-bar-row">
-                        <div className="usage-bar-meta">
-                          {isWebsite && <GlobeIcon size={12} className="usage-web-icon" />}
-                          <span className="usage-exe">{app.exe_name}</span>
-                          <div className="usage-row-actions">
-                            <button
-                              type="button"
-                              className={`usage-icon-btn prod-toggle${isExplicitProd ? " active" : ""}`}
-                              title={
-                                isExplicitProd
-                                  ? "Marked productive (click to reset)"
-                                  : "Mark as productive"
-                              }
-                              onClick={() =>
-                                onToggleAppProductive(
-                                  app.exe_name,
-                                  isExplicitProd ? null : true
-                                )
-                              }
-                            >
-                              <CheckIcon size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              className="usage-icon-btn ignore-toggle"
-                              title="Ignore from screentime"
-                              onClick={() => onIgnoreScreentime(app.exe_name)}
-                            >
-                              <ClockOffIcon size={11} />
-                            </button>
+                    const mainApps = todayUsage.apps.filter((a) => a.total_secs >= 30);
+                    const minorApps = todayUsage.apps.filter((a) => a.total_secs < 30);
+                    const visibleApps = mainApps.length > 0 ? mainApps : todayUsage.apps;
+                    const minorList = mainApps.length > 0 ? minorApps : [];
+                    const minorTotalSecs = minorList.reduce((acc, a) => acc + a.total_secs, 0);
+
+                    const renderUsageRow = (app: (typeof todayUsage.apps)[number]) => {
+                      const pct = Math.max(4, Math.round((app.total_secs / maxSecs) * 100));
+                      const tier =
+                        app.classification ??
+                        (app.productive_secs >= app.leisure_secs + app.distracted_secs
+                          ? "productive"
+                          : "neutral");
+                      const fillClass =
+                        tier === "productive"
+                          ? "prod"
+                          : tier === "distracting"
+                            ? "distracting"
+                            : "neutral";
+                      const isWebsite = !app.exe_name.toLowerCase().endsWith(".exe");
+                      const isExplicitProd = app.is_productive_override === true;
+                      const isDistracting =
+                        tier === "distracting" ||
+                        distractingItems.includes(app.exe_name.toLowerCase());
+                      const label = app.display_name || app.exe_name;
+                      return (
+                        <div key={app.exe_name} className="usage-bar-row">
+                          <div className="usage-bar-meta">
+                            {app.icon_url ? (
+                              <img
+                                src={app.icon_url}
+                                alt=""
+                                className="usage-app-icon"
+                                onError={(e) => {
+                                  e.currentTarget.style.display = "none";
+                                }}
+                              />
+                            ) : isWebsite ? (
+                              <GlobeIcon size={16} className="usage-web-icon" />
+                            ) : null}
+                            <span className="usage-exe" title={app.exe_name}>
+                              {label}
+                            </span>
+                            <div className="usage-row-actions">
+                              <button
+                                type="button"
+                                className={`usage-icon-btn prod-toggle${isExplicitProd ? " active" : ""}`}
+                                title={
+                                  isExplicitProd
+                                    ? "Marked productive (click to reset)"
+                                    : "Mark as productive"
+                                }
+                                onClick={() =>
+                                  onToggleAppProductive(
+                                    app.exe_name,
+                                    isExplicitProd ? null : true
+                                  )
+                                }
+                              >
+                                <CheckIcon size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className={`usage-icon-btn distract-toggle${isDistracting ? " active" : ""}`}
+                                title={
+                                  isDistracting
+                                    ? "Prompting on open (click to remove)"
+                                    : "Prompt to close when opened"
+                                }
+                                onClick={() =>
+                                  isDistracting
+                                    ? onRemoveDistractingItem(app.exe_name)
+                                    : onAddDistractingItem(app.exe_name)
+                                }
+                              >
+                                <ShieldAlertIcon size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="usage-icon-btn ignore-toggle"
+                                title="Ignore from screentime"
+                                onClick={() => onIgnoreScreentime(app.exe_name)}
+                              >
+                                <ClockOffIcon size={13} />
+                              </button>
+                            </div>
+                            <span className="usage-time">{formatDuration(app.total_secs)}</span>
                           </div>
-                          <span className="usage-time">{formatDuration(app.total_secs)}</span>
+                          <div className="usage-track">
+                            <div
+                              className={`usage-fill ${fillClass}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
                         </div>
-                        <div className="usage-track">
-                          <div
-                            className={`usage-fill ${isProd ? "prod" : "nonprod"}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
+                      );
+                    };
+
+                    return (
+                      <>
+                        {visibleApps.map(renderUsageRow)}
+                        {minorList.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              className="other-apps-toggle"
+                              onClick={() => setShowOtherApps((v) => !v)}
+                            >
+                              <span>
+                                {showOtherApps ? "Hide" : "Other"} ({minorList.length} under 30s)
+                              </span>
+                              <span>{formatDuration(minorTotalSecs)} total</span>
+                            </button>
+                            {showOtherApps && minorList.map(renderUsageRow)}
+                          </>
+                        )}
+                      </>
                     );
-                  })}
+                  })()}
                 </div>
               </>
             )}
           </div>
-
-          {/* ── Recent Sessions Strip ── */}
-          <div className="dash-card dash-recent">
-            <div className="card-header compact">
+        </section>
+      </div>
+      ) : activeTab === "sessions" ? (
+        /* ── Dedicated Sessions History Page ── */
+        <div className="goals-page" data-tour="sessions-page">
+          <div className="dash-card dash-card-grow">
+            <div className="card-header">
               <div className="card-title-group">
+                <ClockIcon size={16} />
                 <h2>Recent Sessions</h2>
               </div>
               <span className="muted-count">{recentSessions.length} logged</span>
             </div>
             {recentSessions.length === 0 ? (
-              <div className="empty-state compact">No sessions logged yet.</div>
+              <div className="empty-state">No focus sessions logged yet.</div>
             ) : (
-              <div className="recent-list">
-                {recentSessions.slice(0, 4).map((s) => (
-                  <div key={s.id} className="recent-row">
-                    <span className={`cat-dot cat-${s.category.toLowerCase()}`} />
-                    <span className="recent-cat">{s.category}</span>
-                    <span className="recent-label">
-                      {s.label || "Untitled session"}
-                    </span>
-                    <span className="recent-dur">
-                      {formatDuration(s.actual_secs)}
-                    </span>
-                  </div>
-                ))}
+              <div className="upcoming-list">
+                {(() => {
+                  const todayStr = new Date().toDateString();
+                  const yest = new Date();
+                  yest.setDate(yest.getDate() - 1);
+                  const yestStr = yest.toDateString();
+
+                  const groups: Array<{
+                    dateKey: string;
+                    label: string;
+                    totalSecs: number;
+                    items: SessionSummary[];
+                  }> = [];
+
+                  for (const s of recentSessions) {
+                    const d = new Date(s.started_at);
+                    const dateKey = Number.isNaN(d.getTime()) ? "Unknown" : d.toDateString();
+                    let g = groups.find((x) => x.dateKey === dateKey);
+                    if (!g) {
+                      const label =
+                        dateKey === todayStr
+                          ? "Today"
+                          : dateKey === yestStr
+                            ? "Yesterday"
+                            : d.toLocaleDateString([], { month: "short", day: "numeric" });
+                      g = { dateKey, label, totalSecs: 0, items: [] };
+                      groups.push(g);
+                    }
+                    g.totalSecs += s.actual_secs;
+                    g.items.push(s);
+                  }
+
+                  const fmtTime = (iso: string | null) => {
+                    if (!iso) return "";
+                    const d = new Date(iso);
+                    if (Number.isNaN(d.getTime())) return "";
+                    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+                  };
+
+                  return groups.map((group) => (
+                    <div key={group.dateKey} className="session-day-group">
+                      <div className="session-day-divider">
+                        <span>{group.label}</span>
+                        <span>{formatDuration(group.totalSecs)}</span>
+                      </div>
+                      {group.items.map((s) => {
+                        const startT = fmtTime(s.started_at);
+                        const endT = fmtTime(s.ended_at);
+                        const timeRange = startT && endT ? `${startT} – ${endT}` : startT;
+                        const qualityPct =
+                          s.target_secs > 0
+                            ? Math.min(100, Math.round((s.actual_secs / s.target_secs) * 100))
+                            : null;
+                        const isEditing = editingSessionId === s.id;
+                        return (
+                          <div key={s.id} className="recent-row">
+                            <span className={`cat-dot cat-${s.category.toLowerCase()}`} />
+                            <span className={`recent-cat cat-${s.category.toLowerCase()}`}>
+                              {s.category}
+                            </span>
+                            {isEditing ? (
+                              <input
+                                className="session-rename-input"
+                                autoFocus
+                                value={editingSessionLabel}
+                                onChange={(e) => setEditingSessionLabel(e.target.value)}
+                                onBlur={() => {
+                                  if (onRenameSession && editingSessionLabel.trim() !== s.label) {
+                                    onRenameSession(s.id, editingSessionLabel.trim());
+                                  }
+                                  setEditingSessionId(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    if (onRenameSession) {
+                                      onRenameSession(s.id, editingSessionLabel.trim());
+                                    }
+                                    setEditingSessionId(null);
+                                  } else if (e.key === "Escape") {
+                                    setEditingSessionId(null);
+                                  }
+                                }}
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                className="recent-label-btn"
+                                title="Click to rename session"
+                                onClick={() => {
+                                  setEditingSessionId(s.id);
+                                  setEditingSessionLabel(s.label || "");
+                                }}
+                              >
+                                {s.label || "Untitled session"}
+                              </button>
+                            )}
+                            <div className="recent-right">
+                              {qualityPct !== null && (
+                                <span
+                                  className="focus-quality-pill"
+                                  title={`Completed ${formatDuration(s.actual_secs)} of ${Math.round(s.target_secs / 60)}m target`}
+                                >
+                                  {qualityPct}% of {Math.round(s.target_secs / 60)}m
+                                </span>
+                              )}
+                              <span className="recent-dur">
+                                {timeRange ? `${timeRange} • ` : ""}
+                                {formatDuration(s.actual_secs)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ));
+                })()}
               </div>
             )}
           </div>
-        </section>
-      </div>
+        </div>
       ) : activeTab === "goals" ? (
         /* ── Dedicated Long-Term Goals Page ── */
-        <div className="goals-page">
+        <div className="goals-page" data-tour="goals-page">
           <div className="dash-card dash-card-grow">
             <div className="card-header">
               <div className="card-title-group">
@@ -730,152 +1033,343 @@ export function Dashboard({
                     Add a goal like <strong>LeetCode Practice</strong> to deter Gaming and stay on track.
                   </div>
                 ) : (
-                  goals.map((g) => (
-                    <div
-                      key={g.id}
-                      className={`goal-card${g.is_active ? "" : " inactive"}`}
-                    >
-                      <div className="goal-card-top">
-                        <div className="goal-info">
-                          <div className="goal-title">{g.title}</div>
-                          {g.description && (
-                            <div className="goal-desc">{g.description}</div>
-                          )}
+                  goals.map((g) => {
+                    const todayStr = new Date().toDateString();
+                    const todaySecs = recentSessions
+                      .filter(
+                        (s) =>
+                          s.category.toLowerCase() === g.target_category.toLowerCase() &&
+                          new Date(s.started_at).toDateString() === todayStr
+                      )
+                      .reduce((acc, s) => acc + s.actual_secs, 0);
+                    const todayMins = Math.floor(todaySecs / 60);
+                    return (
+                      <div
+                        key={g.id}
+                        className={`goal-card${g.is_active ? "" : " inactive"}`}
+                      >
+                        <div className="goal-card-top">
+                          <div className="goal-info">
+                            <div className="goal-title">{g.title}</div>
+                            {g.description && (
+                              <div className="goal-desc">{g.description}</div>
+                            )}
+                          </div>
+                          <div className="goal-card-actions">
+                            <label
+                              className="pill-switch-wrap"
+                              title={g.is_active ? "Goal active" : "Goal paused"}
+                            >
+                              <input
+                                type="checkbox"
+                                className="pill-switch-input"
+                                checked={g.is_active}
+                                onChange={(e) => onToggleGoal(g.id, e.target.checked)}
+                              />
+                              <span className="pill-switch-track" />
+                            </label>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={`Start ${g.default_minutes}m ${g.title}`}
+                              onClick={() =>
+                                onQuickStart(
+                                  g.target_category,
+                                  g.title,
+                                  g.default_minutes
+                                )
+                              }
+                            >
+                              <PlayIcon size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              title="Delete goal"
+                              onClick={() => onDeleteGoal(g.id)}
+                            >
+                              <TrashIcon size={12} />
+                            </button>
+                          </div>
                         </div>
-                        <div className="goal-card-actions">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title={`Start ${g.default_minutes}m ${g.title}`}
-                            onClick={() =>
-                              onQuickStart(
-                                g.target_category,
-                                g.title,
-                                g.default_minutes
-                              )
-                            }
-                          >
-                            <PlayIcon size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn danger"
-                            title="Delete goal"
-                            onClick={() => onDeleteGoal(g.id)}
-                          >
-                            <TrashIcon size={12} />
-                          </button>
-                        </div>
-                      </div>
 
-                      <div className="goal-card-footer">
-                        <div className="goal-tags">
-                          <span className="goal-tag">
-                            {g.target_category} · {g.default_minutes}m
-                          </span>
-                          <span className="goal-tag deter">
-                            Deters: {g.deter_categories.join(", ")}
+                        <div className="goal-card-footer">
+                          <div className="goal-tags">
+                            <span className={`goal-tag cat-${g.target_category.toLowerCase()}`}>
+                              {g.target_category} · {g.default_minutes}m
+                            </span>
+                            <span className="goal-tag deter">
+                              Deters: {g.deter_categories.join(", ")}
+                            </span>
+                          </div>
+                          <span className="goal-progress-chip">
+                            {todayMins} / {g.default_minutes}m today
                           </span>
                         </div>
-                        <label className="goal-switch">
-                          <input
-                            type="checkbox"
-                            checked={g.is_active}
-                            onChange={(e) => onToggleGoal(g.id, e.target.checked)}
-                          />
-                          <span>{g.is_active ? "Active" : "Paused"}</span>
-                        </label>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
           </div>
         </div>
       ) : (
-        /* ── Settings Page (Ignored Tasks & Screentime + Preferences) ── */
-        <div className="dash-grid">
-          <section className="dash-col">
-            <div className="dash-card dash-card-grow">
-              <div className="card-header">
-                <div className="card-title-group">
-                  <CalendarIcon size={16} />
-                  <h2>Ignored Tasks &amp; Events</h2>
-                </div>
-                <span className="muted-count">{ignoredUpcoming.length} ignored</span>
+        /* ── Settings Page (Preferences + Ignored Tasks & Screentime) ── */
+        <div className="settings-page">
+          <div className="dash-card dash-settings-prefs">
+            <div className="card-header compact">
+              <div className="card-title-group">
+                <SettingsIcon size={15} />
+                <h2>App Behavior</h2>
               </div>
-              <p className="section-desc">
-                Remove an item below to bring it back to your Google Tasks &amp; Calendar list.
-              </p>
-              <div className="upcoming-list">
-                {ignoredUpcoming.length === 0 ? (
-                  <div className="empty-state">No ignored tasks or calendar events.</div>
-                ) : (
-                  ignoredUpcoming.map((item) => (
-                    <div key={item.item_id} className="upcoming-item">
-                      <div className="upcoming-body">
-                        <div className="upcoming-title">
-                          {item.title || item.item_id}
-                        </div>
-                        <div className="upcoming-meta">
-                          {item.source && (
-                            <span className={`source-tag ${item.source}`}>
-                              {item.source === "task" ? "Task" : "Calendar"}
-                            </span>
-                          )}
-                          <span>Hidden from picker &amp; dashboard</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="dash-secondary-btn small"
-                        onClick={() => onRestoreUpcoming(item.item_id)}
-                      >
-                        Restore
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
+              {onReplayOnboarding && (
+                <button
+                  type="button"
+                  className="dash-secondary-btn small"
+                  onClick={onReplayOnboarding}
+                >
+                  Replay Onboarding Tour
+                </button>
+              )}
             </div>
-          </section>
+            <div className="prefs-row">
+              <label className="pref-item">
+                <span className="pill-switch-wrap">
+                  <input
+                    type="checkbox"
+                    className="pill-switch-input"
+                    checked={closeToTray}
+                    onChange={(e) => onToggleCloseToTray(e.target.checked)}
+                  />
+                  <span className="pill-switch-track" />
+                </span>
+                <div>
+                  <div className="pref-title">Minimize to system tray on close</div>
+                  <div className="pref-sub">
+                    Keep tracking app &amp; website usage in the background when the window is closed
+                  </div>
+                </div>
+              </label>
 
-          <section className="dash-col">
-            <div className="dash-card dash-card-grow">
-              <div className="card-header">
-                <div className="card-title-group">
-                  <ClockOffIcon size={16} />
-                  <h2>Ignored Screentime Apps</h2>
+              <label className="pref-item">
+                <span className="pill-switch-wrap">
+                  <input
+                    type="checkbox"
+                    className="pill-switch-input"
+                    checked={autostart}
+                    onChange={(e) => onToggleAutostart(e.target.checked)}
+                  />
+                  <span className="pill-switch-track" />
+                </span>
+                <div>
+                  <div className="pref-title">Open on Windows startup</div>
+                  <div className="pref-sub">
+                    Automatically launch the release build of One Day when you sign in
+                  </div>
                 </div>
-                <span className="muted-count">{ignoredScreentime.length} ignored</span>
-              </div>
-              <p className="section-desc">
-                Apps or websites hidden from Today&apos;s App &amp; Web Time. Remove any entry to track it on the dashboard again.
-              </p>
-              <div className="upcoming-list">
-                {ignoredScreentime.length === 0 ? (
-                  <div className="empty-state">No ignored apps or websites.</div>
-                ) : (
-                  ignoredScreentime.map((app) => (
-                    <div key={app.exe_name} className="upcoming-item">
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-grid settings-grid-4">
+            <section className="dash-col">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <ShieldAlertIcon size={16} />
+                    <h2>Distracting Apps &amp; Sites</h2>
+                  </div>
+                  <span className="muted-count">{distractingItems.length} blocked</span>
+                </div>
+                <p className="section-desc">
+                  Opening any app or site below prompts you to close it or snooze 5m.
+                </p>
+                <form
+                  className="local-task-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newDistractName.trim()) return;
+                    await onAddDistractingItem(newDistractName.trim());
+                    setNewDistractName("");
+                  }}
+                >
+                  <input
+                    className="dash-input"
+                    placeholder="e.g. instagram.com or valorant.exe"
+                    value={newDistractName}
+                    onChange={(e) => setNewDistractName(e.target.value)}
+                    maxLength={80}
+                  />
+                  <button
+                    type="submit"
+                    className="dash-primary-btn"
+                    disabled={!newDistractName.trim()}
+                  >
+                    <PlusIcon size={13} />
+                  </button>
+                </form>
+                <div className="upcoming-list">
+                  {distractingItems.map((name) => (
+                    <div key={name} className="upcoming-item">
                       <div className="upcoming-body">
-                        <div className="upcoming-title">{app.exe_name}</div>
-                        <div className="upcoming-meta">Hidden from screentime</div>
+                        <div className="upcoming-title">{name}</div>
                       </div>
                       <button
                         type="button"
-                        className="dash-secondary-btn small"
-                        onClick={() => onRestoreScreentime(app.exe_name)}
+                        className="upcoming-ignore-btn"
+                        title="Remove from distracting list"
+                        onClick={() => onRemoveDistractingItem(name)}
                       >
-                        Restore
+                        <XIcon size={12} />
                       </button>
                     </div>
-                  ))
-                )}
+                  ))}
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+
+            <section className="dash-col">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <GlobeIcon size={16} />
+                    <h2>Neutral / Utility Apps</h2>
+                  </div>
+                  <span className="muted-count">{neutralItems.length} neutral</span>
+                </div>
+                <p className="section-desc">
+                  Tracked in screen time without counting against your focus score.
+                </p>
+                <form
+                  className="local-task-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newNeutralName.trim() || !onAddNeutralItem) return;
+                    await onAddNeutralItem(newNeutralName.trim());
+                    setNewNeutralName("");
+                  }}
+                >
+                  <input
+                    className="dash-input"
+                    placeholder="e.g. WindowsTerminal.exe or google.com"
+                    value={newNeutralName}
+                    onChange={(e) => setNewNeutralName(e.target.value)}
+                    maxLength={80}
+                  />
+                  <button
+                    type="submit"
+                    className="dash-primary-btn"
+                    disabled={!newNeutralName.trim()}
+                  >
+                    <PlusIcon size={13} />
+                  </button>
+                </form>
+                <div className="upcoming-list">
+                  {neutralItems.length === 0 ? (
+                    <div className="empty-state">No custom neutral apps added.</div>
+                  ) : (
+                    neutralItems.map((name) => (
+                      <div key={name} className="upcoming-item">
+                        <div className="upcoming-body">
+                          <div className="upcoming-title">{name}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="upcoming-ignore-btn"
+                          title="Remove from neutral list"
+                          onClick={() => onRemoveNeutralItem && onRemoveNeutralItem(name)}
+                        >
+                          <XIcon size={12} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <section className="dash-col">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <CalendarIcon size={16} />
+                    <h2>Ignored Tasks &amp; Events</h2>
+                  </div>
+                  <span className="muted-count">{ignoredUpcoming.length} ignored</span>
+                </div>
+                <p className="section-desc">
+                  Remove an item below to bring it back to your Google Tasks &amp; Calendar list.
+                </p>
+                <div className="upcoming-list">
+                  {ignoredUpcoming.length === 0 ? (
+                    <div className="empty-state">No ignored tasks or calendar events.</div>
+                  ) : (
+                    ignoredUpcoming.map((item) => (
+                      <div key={item.item_id} className="upcoming-item">
+                        <div className="upcoming-body">
+                          <div className="upcoming-title">
+                            {item.title || item.item_id}
+                          </div>
+                          <div className="upcoming-meta">
+                            {item.source && (
+                              <span className={`source-tag ${item.source}`}>
+                                {item.source === "task" ? "Task" : "Calendar"}
+                              </span>
+                            )}
+                            <span>Hidden from picker &amp; dashboard</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="dash-secondary-btn small"
+                          onClick={() => onRestoreUpcoming(item.item_id)}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <section className="dash-col">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <ClockOffIcon size={16} />
+                    <h2>Ignored Screentime Apps</h2>
+                  </div>
+                  <span className="muted-count">{ignoredScreentime.length} ignored</span>
+                </div>
+                <p className="section-desc">
+                  Apps or websites hidden from Today&apos;s App &amp; Web Time. Remove any entry to track it on the dashboard again.
+                </p>
+                <div className="upcoming-list">
+                  {ignoredScreentime.length === 0 ? (
+                    <div className="empty-state">No ignored apps or websites.</div>
+                  ) : (
+                    ignoredScreentime.map((app) => (
+                      <div key={app.exe_name} className="upcoming-item">
+                        <div className="upcoming-body">
+                          <div className="upcoming-title">{app.exe_name}</div>
+                          <div className="upcoming-meta">Hidden from screentime</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="dash-secondary-btn small"
+                          onClick={() => onRestoreScreentime(app.exe_name)}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
         </div>
       )}
     </div>

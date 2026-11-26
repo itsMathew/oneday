@@ -1,4 +1,9 @@
-export type AppMode = "dashboard" | "intent-picker" | "timer-pill" | "nudge-card";
+export type AppMode =
+  | "dashboard"
+  | "intent-picker"
+  | "timer-pill"
+  | "nudge-card"
+  | "blocker-card";
 
 export type SessionState =
   | { kind: "Unassigned" }
@@ -32,15 +37,17 @@ export interface GoogleStatus {
   connected: boolean;
   backend_url: string;
   user_email: string | null;
+  is_dev: boolean;
 }
 
 export interface UpcomingItem {
   id: string;
-  source: "task" | "calendar";
+  source: "task" | "calendar" | "local";
   title: string;
   when_label: string;
   notes: string;
   suggested_category: string;
+  logged_secs?: number;
 }
 
 export interface SessionSummary {
@@ -55,12 +62,21 @@ export interface SessionSummary {
 
 export interface AppUsageSummary {
   exe_name: string;
+  display_name?: string | null;
+  icon_url?: string | null;
   total_secs: number;
   productive_secs: number;
   leisure_secs: number;
   distracted_secs: number;
   top_category: string;
   is_productive_override: boolean | null;
+  classification?: "productive" | "neutral" | "distracting";
+}
+
+export interface FragmentationInsight {
+  primary_app: string;
+  switches: number;
+  longest_streak_secs: number;
 }
 
 export interface TodayUsageReport {
@@ -69,6 +85,9 @@ export interface TodayUsageReport {
   total_tracked_secs: number;
   productive_secs: number;
   non_productive_secs: number;
+  neutral_secs?: number;
+  distracting_secs?: number;
+  fragmentation?: FragmentationInsight | null;
   apps: AppUsageSummary[];
 }
 

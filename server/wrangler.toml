@@ -1,0 +1,9 @@
+name = "oneday-backend"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+# Create a KV namespace with: npx wrangler kv namespace create SESSIONS
+# Then paste the resulting id below.
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "93408d24c5b947cbadf84a050e4cb0f9"

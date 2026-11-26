@@ -38,6 +38,27 @@ async function isPaused() {
   }
 }
 
+async function closeTabsForDomain(targetDomain) {
+  const clean = String(targetDomain || "").toLowerCase().replace(/^www\./, "");
+  if (!clean) return;
+  try {
+    const tabs = await api.tabs.query({});
+    const toClose = tabs
+      .filter((t) => {
+        const dom = extractDomain(t.url);
+        return dom === clean || dom.endsWith("." + clean);
+      })
+      .map((t) => t.id)
+      .filter((id) => typeof id === "number");
+    if (toClose.length > 0) {
+      await api.tabs.remove(toClose);
+      lastDomain = "";
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function bufferOfflineSeconds(domain, seconds) {
   if (!domain || seconds <= 0) return;
   const date = localDateKey();
@@ -70,6 +91,30 @@ async function flushOfflineQueue() {
   }
 }
 
+async function sendInactive() {
+  lastDomain = "";
+  lastTitle = "";
+  lastTickAt = Date.now();
+  lastSentKey = "inactive";
+  lastSentAt = Date.now();
+
+  try {
+    await fetch(LIVE_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({
+        domain: "",
+        title: "",
+        favicon_url: "",
+        browser: typeof browser !== "undefined" ? "firefox" : "chrome",
+        is_active: false,
+      }),
+    });
+  } catch {
+    // ignore when app offline
+  }
+}
+
 async function sendCurrentTab(force = false) {
   const now = Date.now();
   const deltaSecs = Math.min(120, Math.max(0, Math.round((now - lastTickAt) / 1000)));
@@ -82,14 +127,32 @@ async function sendCurrentTab(force = false) {
 
   let domain = "";
   let title = "";
+  let faviconUrl = "";
 
   try {
-    const tabs = await api.tabs.query({ active: true, lastFocusedWindow: true });
+    // Strictly check that a browser window is actually in focus (not just lastFocusedWindow)
+    const win = await api.windows.getLastFocused({ populate: false });
+    if (!win || !win.focused) {
+      if (lastDomain) {
+        await sendInactive();
+      }
+      return;
+    }
+
+    const tabs = await api.tabs.query({ active: true, windowId: win.id });
     const tab = tabs && tabs[0];
     if (!tab) return;
 
     domain = extractDomain(tab.url);
     title = tab.title || "";
+    if (
+      tab.favIconUrl &&
+      (tab.favIconUrl.startsWith("http://") ||
+        tab.favIconUrl.startsWith("https://") ||
+        tab.favIconUrl.startsWith("data:image/"))
+    ) {
+      faviconUrl = tab.favIconUrl;
+    }
   } catch {
     return;
   }
@@ -98,7 +161,7 @@ async function sendCurrentTab(force = false) {
   lastDomain = domain;
   lastTitle = title;
 
-  const key = `${domain}|${title}`;
+  const key = `${domain}|${title}|${faviconUrl}`;
   if (!force && key === lastSentKey && now - lastSentAt < 2000) {
     return;
   }
@@ -117,12 +180,21 @@ async function sendCurrentTab(force = false) {
       body: JSON.stringify({
         domain,
         title,
+        favicon_url: faviconUrl,
         browser: typeof browser !== "undefined" ? "firefox" : "chrome",
         is_active: Boolean(domain),
       }),
     });
 
     if (res.ok) {
+      try {
+        const data = await res.json();
+        if (data && data.close_domain) {
+          await closeTabsForDomain(data.close_domain);
+        }
+      } catch {
+        // ignore JSON parse issues
+      }
       await flushOfflineQueue();
     } else if (prevDomain && deltaSecs > 0) {
       await bufferOfflineSeconds(prevDomain, deltaSecs);
@@ -141,15 +213,14 @@ api.tabs.onActivated.addListener(() => {
 });
 
 api.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-  if (tab.active && (changeInfo.url || changeInfo.status === "complete")) {
+  if (tab.active && (changeInfo.url || changeInfo.status === "complete" || changeInfo.title)) {
     sendCurrentTab(true);
   }
 });
 
 api.windows.onFocusChanged.addListener((windowId) => {
   if (windowId === api.windows.WINDOW_ID_NONE) {
-    lastDomain = "";
-    lastTickAt = Date.now();
+    sendInactive();
   } else {
     sendCurrentTab(true);
   }
@@ -161,5 +232,21 @@ api.alarms.onAlarm.addListener((alarm) => {
     sendCurrentTab(true);
   }
 });
+
+// Fast poll every 2s while a website is active so "Close tab" responds near-instantly
+setInterval(async () => {
+  if (!lastDomain) return;
+  try {
+    const res = await fetch("http://127.0.0.1:47321/api/health");
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.close_domain) {
+        await closeTabsForDomain(data.close_domain);
+      }
+    }
+  } catch {
+    // ignore when app offline
+  }
+}, 2000);
 
 sendCurrentTab(true);

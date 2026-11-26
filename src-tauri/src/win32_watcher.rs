@@ -38,6 +38,7 @@ const AFK_THRESHOLD_MS: u32 = 180_000;
 pub struct WindowEvent {
     pub hwnd: isize,
     pub exe_name: String,
+    pub exe_path: String,
     pub window_title: String,
     pub process_id: u32,
     pub is_afk: bool,
@@ -73,12 +74,13 @@ unsafe extern "system" fn win_event_proc(
     let mut pid: u32 = 0;
     windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
 
-    // Extract exe name
-    let exe_name = get_exe_name_for_pid(pid);
+    // Extract exe name & full path
+    let (exe_name, exe_path) = get_exe_info_for_pid(pid);
 
     let ev = WindowEvent {
         hwnd: hwnd.0 as isize,
         exe_name,
+        exe_path,
         window_title,
         process_id: pid,
         is_afk: false,
@@ -91,8 +93,8 @@ unsafe extern "system" fn win_event_proc(
     });
 }
 
-/// Retrieve the executable base name for a given process ID.
-unsafe fn get_exe_name_for_pid(pid: u32) -> String {
+/// Retrieve the executable base name and full path for a given process ID.
+unsafe fn get_exe_info_for_pid(pid: u32) -> (String, String) {
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
     if let Ok(h) = handle {
         let mut buf = [0u16; 512];
@@ -106,14 +108,15 @@ unsafe fn get_exe_name_for_pid(pid: u32) -> String {
         .is_ok()
         {
             let path = String::from_utf16_lossy(&buf[..size as usize]);
-            return std::path::Path::new(&path)
+            let name = std::path::Path::new(&path)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
+            return (name, path);
         }
     }
-    String::new()
+    (String::new(), String::new())
 }
 
 // ── Idle detection ────────────────────────────────────────────────────────────
@@ -185,6 +188,7 @@ unsafe extern "system" fn subclassed_wnd_proc(
                 let _ = tx.blocking_send(WindowEvent {
                     hwnd: hwnd.0 as isize,
                     exe_name: "__SESSION_UNLOCK__".into(),
+                    exe_path: String::new(),
                     window_title: String::new(),
                     process_id: 0,
                     is_afk: false,
@@ -266,10 +270,11 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                             String::from_utf16_lossy(&title_buf[..title_len as usize]);
                         let mut pid: u32 = 0;
                         GetWindowThreadProcessId(fg, Some(&mut pid));
-                        let exe_name = get_exe_name_for_pid(pid);
+                        let (exe_name, exe_path) = get_exe_info_for_pid(pid);
                         let _ = tx_afk.blocking_send(WindowEvent {
                             hwnd: fg.0 as isize,
                             exe_name,
+                            exe_path,
                             window_title,
                             process_id: pid,
                             is_afk: false,
@@ -305,6 +310,7 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                             let _ = tx_afk.blocking_send(WindowEvent {
                                 hwnd: 0,
                                 exe_name: String::new(),
+                                exe_path: String::new(),
                                 window_title: String::new(),
                                 process_id: 0,
                                 is_afk: true,
@@ -321,10 +327,11 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                                 String::from_utf16_lossy(&title_buf[..title_len as usize]);
                             let mut pid: u32 = 0;
                             GetWindowThreadProcessId(fg, Some(&mut pid));
-                            let exe_name = get_exe_name_for_pid(pid);
+                            let (exe_name, exe_path) = get_exe_info_for_pid(pid);
                             let _ = tx_afk.blocking_send(WindowEvent {
                                 hwnd: fg.0 as isize,
                                 exe_name,
+                                exe_path,
                                 window_title,
                                 process_id: pid,
                                 is_afk: false,

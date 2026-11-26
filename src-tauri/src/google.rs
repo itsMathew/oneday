@@ -6,7 +6,12 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:8787";
+// Hosted Cloudflare Worker URL used in production builds.
+// Override at compile time with ONEDAY_BACKEND_URL or at runtime in dev builds.
+const HOSTED_BACKEND_URL: &str = match option_env!("ONEDAY_BACKEND_URL") {
+    Some(url) => url,
+    None => "https://oneday-backend.mathew2103.workers.dev",
+};
 
 const KEY_BACKEND_URL: &str = "google_backend_url";
 const KEY_SESSION_TOKEN: &str = "google_session_token";
@@ -17,16 +22,19 @@ pub struct GoogleStatus {
     pub connected: bool,
     pub backend_url: String,
     pub user_email: Option<String>,
+    pub is_dev: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpcomingItem {
     pub id: String,
-    pub source: String, // "task" | "calendar"
+    pub source: String, // "task" | "calendar" | "local"
     pub title: String,
     pub when_label: String,
     pub notes: String,
     pub suggested_category: String,
+    #[serde(default)]
+    pub logged_secs: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,10 +43,22 @@ struct UpcomingResponse {
 }
 
 fn resolve_backend_url(db: &DbHandle) -> Result<String> {
-    let raw = get_setting(db, KEY_BACKEND_URL)?
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_BACKEND_URL.to_string());
-    Ok(raw.trim().trim_end_matches('/').to_string())
+    if cfg!(debug_assertions) {
+        if let Ok(env_url) = std::env::var("ONEDAY_BACKEND_URL") {
+            let trimmed = env_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        if let Some(db_url) = get_setting(db, KEY_BACKEND_URL)? {
+            let trimmed = db_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+
+    Ok(HOSTED_BACKEND_URL.trim().trim_end_matches('/').to_string())
 }
 
 pub fn get_status(db: &DbHandle) -> Result<GoogleStatus> {
@@ -51,16 +71,23 @@ pub fn get_status(db: &DbHandle) -> Result<GoogleStatus> {
         connected,
         backend_url,
         user_email,
+        is_dev: cfg!(debug_assertions),
     })
 }
 
 pub fn save_backend_url(db: &DbHandle, backend_url: &str) -> Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
     let trimmed = backend_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         delete_setting(db, KEY_BACKEND_URL)?;
     } else {
         set_setting(db, KEY_BACKEND_URL, trimmed)?;
     }
+    // Clear existing session so user signs in against the newly selected backend
+    let _ = delete_setting(db, KEY_SESSION_TOKEN);
+    let _ = delete_setting(db, KEY_USER_EMAIL);
     Ok(())
 }
 

@@ -3,6 +3,7 @@ use crate::state_machine::FocusEvent;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -16,7 +17,13 @@ pub fn open_db(app_data_dir: PathBuf) -> Result<DbHandle> {
     std::fs::create_dir_all(&app_data_dir)
         .context("Failed to create app data directory")?;
 
-    let db_path = app_data_dir.join("focus.db");
+    let db_path = app_data_dir.join("oneday.db");
+    let legacy_db = app_data_dir.join("focus.db");
+    if legacy_db.exists() && !db_path.exists() {
+        let _ = std::fs::rename(&legacy_db, &db_path);
+        let _ = std::fs::rename(app_data_dir.join("focus.db-wal"), app_data_dir.join("oneday.db-wal"));
+        let _ = std::fs::rename(app_data_dir.join("focus.db-shm"), app_data_dir.join("oneday.db-shm"));
+    }
     let conn = Connection::open(&db_path)
         .with_context(|| format!("Failed to open DB at {:?}", db_path))?;
 
@@ -101,6 +108,25 @@ fn create_schema(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS ignored_screentime_apps (
             exe_name   TEXT PRIMARY KEY,
             ignored_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS local_tasks (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT    NOT NULL,
+            category    TEXT    NOT NULL DEFAULT 'Building',
+            is_done     INTEGER NOT NULL DEFAULT 0,
+            created_at  TEXT    NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS distracting_items (
+            name       TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_metadata (
+            exe_name     TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            icon_url     TEXT
         );
         ",
     )?;
@@ -243,6 +269,7 @@ pub fn list_recent_sessions(conn: &DbHandle, limit: usize) -> Result<Vec<Session
     let mut stmt = guard.prepare(
         "SELECT id, category, label, target_secs, actual_secs, started_at, ended_at
          FROM sessions
+         WHERE actual_secs >= 15
          ORDER BY id DESC
          LIMIT ?1",
     )?;
@@ -316,11 +343,30 @@ pub fn insert_session(
 }
 
 /// Update a session's end time and actual elapsed seconds.
+/// Sessions shorter than 15 seconds are discarded to avoid cluttering history.
 pub fn close_session(conn: &DbHandle, session_id: i64, actual_secs: i64) -> Result<()> {
+    let guard = conn.lock().unwrap();
+    if actual_secs < 15 {
+        let _ = guard.execute(
+            "DELETE FROM focus_events WHERE session_id = ?1",
+            params![session_id],
+        );
+        guard.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        return Ok(());
+    }
     let now = chrono::Utc::now().to_rfc3339();
-    conn.lock().unwrap().execute(
+    guard.execute(
         "UPDATE sessions SET actual_secs = ?1, ended_at = ?2 WHERE id = ?3",
         params![actual_secs, now, session_id],
+    )?;
+    Ok(())
+}
+
+pub fn rename_session(conn: &DbHandle, session_id: i64, label: &str) -> Result<()> {
+    let clean = label.trim().chars().take(80).collect::<String>();
+    conn.lock().unwrap().execute(
+        "UPDATE sessions SET label = ?1 WHERE id = ?2",
+        params![clean, session_id],
     )?;
     Ok(())
 }
@@ -410,12 +456,123 @@ pub struct AppUsageDelta {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppUsageSummary {
     pub exe_name: String,
+    pub display_name: Option<String>,
+    pub icon_url: Option<String>,
     pub total_secs: i64,
     pub productive_secs: i64,
     pub leisure_secs: i64,
     pub distracted_secs: i64,
     pub top_category: String,
+    pub classification: String, // "productive" | "neutral" | "distracting"
     pub is_productive_override: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FragmentationInsight {
+    pub primary_app: String,
+    pub switches: usize,
+    pub longest_streak_secs: i64,
+}
+
+pub fn ensure_app_metadata(conn: &DbHandle, exe_name: &str, exe_path: &str) {
+    let key = exe_name.trim().to_lowercase();
+    if key.is_empty() || exe_path.trim().is_empty() {
+        return;
+    }
+    {
+        let guard = conn.lock().unwrap();
+        let exists: bool = guard
+            .query_row(
+                "SELECT 1 FROM app_metadata WHERE exe_name = ?1",
+                params![key],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if exists {
+            return;
+        }
+    }
+
+    let meta = crate::app_meta::extract_exe_metadata(exe_path, exe_name);
+    let _ = conn.lock().unwrap().execute(
+        "INSERT OR IGNORE INTO app_metadata (exe_name, display_name, icon_url) VALUES (?1, ?2, ?3)",
+        params![key, meta.display_name, meta.icon_data_url],
+    );
+}
+
+pub fn clean_website_display_name(domain: &str) -> String {
+    let lower = domain.trim().to_lowercase();
+    let clean = lower.strip_prefix("www.").unwrap_or(&lower);
+    match clean {
+        "youtube.com" | "m.youtube.com" | "youtu.be" => return "YouTube".to_string(),
+        "music.youtube.com" => return "YouTube Music".to_string(),
+        "github.com" => return "GitHub".to_string(),
+        "reddit.com" | "old.reddit.com" | "new.reddit.com" | "sh.reddit.com" => {
+            return "Reddit".to_string()
+        }
+        "x.com" | "twitter.com" => return "X".to_string(),
+        "google.com" => return "Google".to_string(),
+        "gemini.google.com" => return "Gemini".to_string(),
+        "tasks.google.com" => return "Google Tasks".to_string(),
+        "calendar.google.com" => return "Google Calendar".to_string(),
+        "mail.google.com" => return "Gmail".to_string(),
+        "docs.google.com" => return "Google Docs".to_string(),
+        "drive.google.com" => return "Google Drive".to_string(),
+        "support.google.com" => return "Google Support".to_string(),
+        "web.whatsapp.com" | "whatsapp.com" => return "WhatsApp".to_string(),
+        "instagram.com" | "m.instagram.com" => return "Instagram".to_string(),
+        "twitch.tv" => return "Twitch".to_string(),
+        "netflix.com" => return "Netflix".to_string(),
+        "tiktok.com" => return "TikTok".to_string(),
+        "stackoverflow.com" => return "Stack Overflow".to_string(),
+        "claude.ai" => return "Claude".to_string(),
+        "chatgpt.com" | "chat.openai.com" => return "ChatGPT".to_string(),
+        "localhost" | "127.0.0.1" => return "Localhost".to_string(),
+        _ => {}
+    }
+
+    let parts: Vec<&str> = clean.split('.').collect();
+    let brand = if parts.len() >= 2 {
+        // e.g. news.ycombinator.com -> ycombinator, or docs.rs -> docs
+        if parts.len() >= 3 && parts[parts.len() - 1].len() <= 3 && parts[parts.len() - 2].len() <= 3 {
+            parts[parts.len() - 3]
+        } else {
+            parts[parts.len() - 2]
+        }
+    } else {
+        clean
+    };
+    let mut chars = brand.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => clean.to_string(),
+    }
+}
+
+pub fn upsert_website_metadata(
+    conn: &DbHandle,
+    domain: &str,
+    _tab_title: &str,
+    favicon_url: &str,
+) {
+    let key = domain.trim().to_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let display = clean_website_display_name(&key);
+    let icon: Option<&str> = if favicon_url.trim().is_empty() {
+        None
+    } else {
+        Some(favicon_url.trim())
+    };
+    let _ = conn.lock().unwrap().execute(
+        "INSERT INTO app_metadata (exe_name, display_name, icon_url)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(exe_name) DO UPDATE SET
+            display_name = excluded.display_name,
+            icon_url     = COALESCE(excluded.icon_url, app_metadata.icon_url)",
+        params![key, display, icon],
+    );
 }
 
 pub fn set_app_classification(
@@ -459,6 +616,204 @@ pub struct IgnoredUpcomingItem {
 pub struct IgnoredScreentimeApp {
     pub exe_name: String,
     pub ignored_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTaskRow {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub created_at: String,
+}
+
+pub fn insert_local_task(conn: &DbHandle, title: &str, category: &str) -> Result<LocalTaskRow> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let guard = conn.lock().unwrap();
+    guard.execute(
+        "INSERT INTO local_tasks (title, category, is_done, created_at) VALUES (?1, ?2, 0, ?3)",
+        params![title.trim(), category.trim(), now],
+    )?;
+    let id = guard.last_insert_rowid();
+    Ok(LocalTaskRow {
+        id,
+        title: title.trim().to_string(),
+        category: category.trim().to_string(),
+        created_at: now,
+    })
+}
+
+pub fn list_local_tasks(conn: &DbHandle) -> Result<Vec<LocalTaskRow>> {
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT id, title, category, created_at FROM local_tasks WHERE is_done = 0 ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(LocalTaskRow {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            category: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn delete_local_task(conn: &DbHandle, id: i64) -> Result<()> {
+    conn.lock()
+        .unwrap()
+        .execute("DELETE FROM local_tasks WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// ── Distracting Apps & Websites (Blocker List) ───────────────────────────────
+
+const DEFAULT_DISTRACTING_ITEMS: &[&str] = &[
+    "instagram.com",
+    "tiktok.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "twitch.tv",
+    "youtube.com",
+    "netflix.com",
+    "steam.exe",
+    "epicgameslauncher.exe",
+];
+
+pub fn normalize_distracting_name(raw: &str) -> String {
+    let mut s = raw.trim().to_lowercase();
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    if let Some(idx) = s.find(['/', '?', '#']) {
+        s.truncate(idx);
+    }
+    if let Some(rest) = s.strip_prefix("www.") {
+        s = rest.to_string();
+    }
+    s.trim_end_matches('.').trim().to_string()
+}
+
+pub fn seed_default_distracting_items(conn: &DbHandle) -> Result<()> {
+    // Normalize any previously saved raw URLs in distracting_items and deduplicate
+    {
+        let guard = conn.lock().unwrap();
+        let mut existing = Vec::new();
+        if let Ok(mut stmt) = guard.prepare("SELECT name FROM distracting_items") {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for r in rows.flatten() {
+                    existing.push(r);
+                }
+            }
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        for raw in existing {
+            let norm = normalize_distracting_name(&raw);
+            if norm != raw {
+                let _ = guard.execute("DELETE FROM distracting_items WHERE name = ?1", params![raw]);
+                if !norm.is_empty() {
+                    let _ = guard.execute(
+                        "INSERT OR IGNORE INTO distracting_items (name, created_at) VALUES (?1, ?2)",
+                        params![norm, now],
+                    );
+                }
+            }
+        }
+    }
+
+    if get_setting(conn, "distracting_seeded")?.is_some() {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    {
+        let guard = conn.lock().unwrap();
+        for item in DEFAULT_DISTRACTING_ITEMS {
+            let _ = guard.execute(
+                "INSERT OR IGNORE INTO distracting_items (name, created_at) VALUES (?1, ?2)",
+                params![item, now],
+            );
+        }
+    }
+    set_setting(conn, "distracting_seeded", "1")?;
+    Ok(())
+}
+
+pub fn list_distracting_items(conn: &DbHandle) -> Result<Vec<String>> {
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare("SELECT name FROM distracting_items ORDER BY name ASC")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn add_distracting_item(conn: &DbHandle, name: &str) -> Result<String> {
+    let normalized = normalize_distracting_name(name);
+    if normalized.is_empty() {
+        anyhow::bail!("Item name cannot be empty");
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.lock().unwrap().execute(
+        "INSERT OR IGNORE INTO distracting_items (name, created_at) VALUES (?1, ?2)",
+        params![normalized, now],
+    )?;
+    Ok(normalized)
+}
+
+pub fn remove_distracting_item(conn: &DbHandle, name: &str) -> Result<()> {
+    let normalized = normalize_distracting_name(name);
+    let raw_lower = name.trim().to_lowercase();
+    let guard = conn.lock().unwrap();
+    guard.execute(
+        "DELETE FROM distracting_items WHERE name = ?1 OR name = ?2",
+        params![normalized, raw_lower],
+    )?;
+    Ok(())
+}
+
+pub fn list_neutral_items(conn: &DbHandle) -> Result<Vec<String>> {
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT exe_name FROM app_classifications WHERE is_productive = 2 ORDER BY exe_name ASC",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn add_neutral_item(conn: &DbHandle, name: &str) -> Result<String> {
+    let normalized = normalize_distracting_name(name);
+    if normalized.is_empty() {
+        anyhow::bail!("Item name cannot be empty");
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.lock().unwrap().execute(
+        "INSERT INTO app_classifications (exe_name, is_productive, updated_at)
+         VALUES (?1, 2, ?2)
+         ON CONFLICT(exe_name) DO UPDATE SET is_productive = 2, updated_at = excluded.updated_at",
+        params![normalized, now],
+    )?;
+    Ok(normalized)
+}
+
+pub fn remove_neutral_item(conn: &DbHandle, name: &str) -> Result<()> {
+    let normalized = normalize_distracting_name(name);
+    conn.lock().unwrap().execute(
+        "DELETE FROM app_classifications WHERE exe_name = ?1 AND is_productive = 2",
+        params![normalized],
+    )?;
+    Ok(())
 }
 
 pub fn ignore_upcoming_item(
@@ -561,8 +916,57 @@ pub struct TodayUsageReport {
     pub device_id: String,
     pub total_tracked_secs: i64,
     pub productive_secs: i64,
+    pub neutral_secs: i64,
+    pub distracting_secs: i64,
     pub non_productive_secs: i64,
+    pub fragmentation: Option<FragmentationInsight>,
     pub apps: Vec<AppUsageSummary>,
+}
+
+fn is_builtin_productive(lower: &str) -> bool {
+    matches!(
+        lower,
+        "code.exe"
+            | "windowsterminal.exe"
+            | "clion64.exe"
+            | "idea64.exe"
+            | "pycharm64.exe"
+            | "webstorm64.exe"
+            | "rustrover64.exe"
+            | "cursor.exe"
+            | "zed.exe"
+            | "obsidian.exe"
+            | "sumatrapdf.exe"
+            | "github.com"
+            | "gitlab.com"
+            | "stackoverflow.com"
+            | "docs.rs"
+            | "crates.io"
+            | "developer.mozilla.org"
+            | "leetcode.com"
+            | "gemini.google.com"
+            | "chatgpt.com"
+            | "claude.ai"
+            | "localhost"
+            | "127.0.0.1"
+    )
+}
+
+fn is_builtin_neutral(lower: &str) -> bool {
+    matches!(
+        lower,
+        "google.com"
+            | "tasks.google.com"
+            | "calendar.google.com"
+            | "support.google.com"
+            | "mail.google.com"
+            | "oneday.exe"
+            | "focus.exe"
+            | "msedgewebview2.exe"
+            | "searchapp.exe"
+            | "taskmgr.exe"
+            | "notepad.exe"
+    )
 }
 
 /// Spawn a background writer that upserts batched per-app usage deltas into SQLite.
@@ -700,10 +1104,10 @@ pub fn get_today_usage_report(conn: &DbHandle, device_id: &str) -> Result<TodayU
         }
     }
 
-    let mut classifications: HashMap<String, bool> = HashMap::new();
+    let mut classifications: HashMap<String, i64> = HashMap::new();
     if let Ok(mut c_stmt) = guard.prepare("SELECT exe_name, is_productive FROM app_classifications") {
         if let Ok(c_rows) = c_stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         }) {
             for c in c_rows.flatten() {
                 classifications.insert(c.0, c.1);
@@ -711,30 +1115,104 @@ pub fn get_today_usage_report(conn: &DbHandle, device_id: &str) -> Result<TodayU
         }
     }
 
+    let mut metadata_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    if let Ok(mut m_stmt) =
+        guard.prepare("SELECT exe_name, display_name, icon_url FROM app_metadata")
+    {
+        if let Ok(m_rows) = m_stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        }) {
+            for m in m_rows.flatten() {
+                metadata_map.insert(m.0, (m.1, m.2));
+            }
+        }
+    }
+
+    let mut distracting_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut d_stmt) = guard.prepare("SELECT name FROM distracting_items") {
+        if let Ok(d_rows) = d_stmt.query_map([], |row| row.get::<_, String>(0)) {
+            for r in d_rows.flatten() {
+                distracting_set.insert(r);
+            }
+        }
+    }
+
     let mut total_tracked_secs = 0;
     let mut productive_secs = 0;
-    let mut non_productive_secs = 0;
+    let mut neutral_secs = 0;
+    let mut distracting_secs = 0;
 
     let mut apps: Vec<AppUsageSummary> = by_app
         .into_iter()
         .filter(|(exe_name, _)| !ignored_apps.contains(&exe_name.to_lowercase()))
         .map(|(exe_name, acc)| {
-            let override_val = classifications.get(&exe_name.to_lowercase()).copied();
-            let (prod, leis, dist) = match override_val {
-                Some(true) => (acc.total, 0, 0),
-                Some(false) => (0, 0, acc.total),
-                None => (acc.productive, acc.leisure, acc.distracted),
+            let lower = exe_name.to_lowercase();
+            let override_raw = classifications.get(&lower).copied();
+            let override_val = match override_raw {
+                Some(1) => Some(true),
+                Some(0) => Some(false),
+                _ => None,
             };
+            let is_flagged_distracting = distracting_set.contains(&lower)
+                || (!lower.ends_with(".exe")
+                    && distracting_set
+                        .iter()
+                        .any(|d| !d.ends_with(".exe") && lower.ends_with(&format!(".{d}"))));
+
+            let classification = match override_raw {
+                Some(1) => "productive".to_string(),
+                Some(0) => "distracting".to_string(),
+                Some(2) => "neutral".to_string(),
+                _ => {
+                    if is_flagged_distracting
+                        || acc.best_cat == "Distracted"
+                        || acc.best_cat == "Gaming"
+                    {
+                        "distracting".to_string()
+                    } else if is_builtin_productive(&lower) || acc.productive > 0 {
+                        "productive".to_string()
+                    } else if is_builtin_neutral(&lower) {
+                        "neutral".to_string()
+                    } else {
+                        "neutral".to_string()
+                    }
+                }
+            };
+
+            let (prod, leis, dist) = match classification.as_str() {
+                "productive" => (acc.total, 0, 0),
+                "distracting" => (0, 0, acc.total),
+                _ => (0, acc.leisure, 0),
+            };
+
             total_tracked_secs += acc.total;
-            productive_secs += prod;
-            non_productive_secs += leis + dist;
+            match classification.as_str() {
+                "productive" => productive_secs += acc.total,
+                "distracting" => distracting_secs += acc.total,
+                _ => neutral_secs += acc.total,
+            }
+
+            let meta = metadata_map.get(&lower);
+            let is_website = !lower.ends_with(".exe") && lower.contains('.');
+            let display_name = if is_website {
+                Some(clean_website_display_name(&lower))
+            } else {
+                meta.map(|m| m.0.clone())
+            };
             AppUsageSummary {
+                display_name,
+                icon_url: meta.and_then(|m| m.1.clone()),
                 exe_name,
                 total_secs: acc.total,
                 productive_secs: prod,
                 leisure_secs: leis,
                 distracted_secs: dist,
                 top_category: acc.best_cat,
+                classification,
                 is_productive_override: override_val,
             }
         })
@@ -742,12 +1220,111 @@ pub fn get_today_usage_report(conn: &DbHandle, device_id: &str) -> Result<TodayU
 
     apps.sort_by(|a, b| b.total_secs.cmp(&a.total_secs));
 
+    // Detect context-switching fragmentation in the last 20 minutes
+    let fragmentation = compute_recent_fragmentation(&guard, &metadata_map);
+
     Ok(TodayUsageReport {
         date,
         device_id: device_id.to_string(),
         total_tracked_secs,
         productive_secs,
-        non_productive_secs,
+        neutral_secs,
+        distracting_secs,
+        non_productive_secs: distracting_secs,
+        fragmentation,
         apps,
     })
+}
+
+fn compute_recent_fragmentation(
+    conn: &Connection,
+    metadata_map: &HashMap<String, (String, Option<String>)>,
+) -> Option<FragmentationInsight> {
+    let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(20)).to_rfc3339();
+    let mut stmt = conn
+        .prepare(
+            "SELECT exe_name, timestamp FROM focus_events
+             WHERE timestamp >= ?1 AND exe_name != ''
+             ORDER BY id ASC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![cutoff], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?;
+
+    let mut events: Vec<(String, i64)> = Vec::new();
+    for r in rows.flatten() {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&r.1) {
+            events.push((r.0.to_lowercase(), dt.timestamp()));
+        }
+    }
+    if events.len() < 4 {
+        return None;
+    }
+
+    // Find primary productive app in recent window
+    let mut switches = 0usize;
+    let mut longest_streak = 0i64;
+    let mut prod_counts: HashMap<String, usize> = HashMap::new();
+
+    for i in 0..events.len() {
+        let (ref exe, ts) = events[i];
+        if is_builtin_productive(exe) {
+            *prod_counts.entry(exe.clone()).or_insert(0) += 1;
+            let next_ts = events
+                .get(i + 1)
+                .map(|e| e.1)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp());
+            let dur = (next_ts - ts).max(0);
+            if dur > longest_streak {
+                longest_streak = dur;
+            }
+            if let Some((ref next_exe, _)) = events.get(i + 1) {
+                if next_exe != exe && !is_builtin_productive(next_exe) {
+                    switches += 1;
+                }
+            }
+        }
+    }
+
+    let primary_exe = prod_counts
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(k, _)| k)?;
+
+    if switches < 6 {
+        return None;
+    }
+
+    let primary_app = metadata_map
+        .get(&primary_exe)
+        .map(|m| m.0.clone())
+        .unwrap_or(primary_exe);
+
+    Some(FragmentationInsight {
+        primary_app,
+        switches,
+        longest_streak_secs: longest_streak,
+    })
+}
+
+/// Sum total logged session seconds per lowercase task label.
+pub fn get_logged_seconds_by_label(conn: &DbHandle) -> Result<HashMap<String, i64>> {
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT lower(trim(label)), SUM(actual_secs)
+         FROM sessions
+         WHERE trim(label) != ''
+         GROUP BY lower(trim(label))",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut out = HashMap::new();
+    for r in rows.flatten() {
+        out.insert(r.0, r.1);
+    }
+    Ok(out)
 }

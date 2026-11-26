@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "One Day — Website Activity Tracker",
   "version": "0.1.0",
-  "description": "Sends your active website domain locally to the One Day desktop app (127.0.0.1:47321). Never sends data to any remote server.",
+  "description": "Sends your active website domain, tab title, and favicon locally to the One Day desktop app (127.0.0.1:47321). Never sends data to any remote server.",
   "permissions": [
     "tabs",
     "storage",
@@ -17,7 +17,17 @@
   },
   "action": {
     "default_title": "One Day",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon-16.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
   },
   "browser_specific_settings": {
     "gecko": {

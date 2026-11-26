@@ -2,6 +2,7 @@
 // Binds to 127.0.0.1:47321 so browser activity stays strictly local.
 
 use serde::Deserialize;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -14,6 +15,8 @@ pub struct BrowserActivity {
     pub domain: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub favicon_url: String,
     #[serde(default)]
     pub browser: String,
     #[serde(default)]
@@ -63,7 +66,9 @@ fn cors_headers(origin: Option<&str>) -> String {
     )
 }
 
-pub fn spawn_browser_listener() -> mpsc::Receiver<BrowserMessage> {
+pub fn spawn_browser_listener(
+    pending_close_domain: Arc<Mutex<Option<String>>>,
+) -> mpsc::Receiver<BrowserMessage> {
     let (tx, rx) = mpsc::channel::<BrowserMessage>(128);
 
     tauri::async_runtime::spawn(async move {
@@ -77,6 +82,7 @@ pub fn spawn_browser_listener() -> mpsc::Receiver<BrowserMessage> {
                 continue;
             };
             let tx_clone = tx.clone();
+            let close_slot = pending_close_domain.clone();
 
             tauri::async_runtime::spawn(async move {
                 let mut buf = Vec::with_capacity(4096);
@@ -135,7 +141,13 @@ pub fn spawn_browser_listener() -> mpsc::Receiver<BrowserMessage> {
                 }
 
                 if method == "GET" && path == "/api/health" {
-                    let body = r#"{"ok":true,"app":"One Day"}"#;
+                    let close_dom = close_slot.lock().unwrap().take();
+                    let body = if let Some(dom) = close_dom {
+                        serde_json::json!({ "ok": true, "app": "One Day", "close_domain": dom })
+                            .to_string()
+                    } else {
+                        r#"{"ok":true,"app":"One Day"}"#.to_string()
+                    };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                         cors,
@@ -153,7 +165,12 @@ pub fn spawn_browser_listener() -> mpsc::Receiver<BrowserMessage> {
 
                     if let Ok(activity) = serde_json::from_str::<BrowserActivity>(&body_str) {
                         let _ = tx_clone.send(BrowserMessage::Live(activity)).await;
-                        let ok_body = r#"{"ok":true}"#;
+                        let close_dom = close_slot.lock().unwrap().take();
+                        let ok_body = if let Some(dom) = close_dom {
+                            serde_json::json!({ "ok": true, "close_domain": dom }).to_string()
+                        } else {
+                            r#"{"ok":true}"#.to_string()
+                        };
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                             cors,

@@ -1,27 +1,14 @@
-import "dotenv/config";
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 
-// ── Config ────────────────────────────────────────────────────────────────────
+// ── Worker Bindings ───────────────────────────────────────────────────────────
 
-const PORT = Number(process.env.PORT || 8787);
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
-const GOOGLE_REDIRECT_URI =
-  process.env.GOOGLE_REDIRECT_URI ||
-  `http://127.0.0.1:${PORT}/auth/google/callback`;
-
-const SCOPES = [
-  "https://www.googleapis.com/auth/tasks.readonly",
-  "https://www.googleapis.com/auth/calendar.readonly",
-  "https://www.googleapis.com/auth/userinfo.email",
-].join(" ");
-
-// ── Simple Persistent Token Store ─────────────────────────────────────────────
+export interface Env {
+  SESSIONS: KVNamespace;
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_CLIENT_SECRET: string;
+  GOOGLE_REDIRECT_URI?: string;
+}
 
 interface StoredSession {
   accessToken: string;
@@ -30,38 +17,50 @@ interface StoredSession {
   email?: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), "data");
-const STORE_PATH = path.join(DATA_DIR, "sessions.json");
-
-function loadSessions(): Record<string, StoredSession> {
-  try {
-    if (!fs.existsSync(STORE_PATH)) return {};
-    return JSON.parse(fs.readFileSync(STORE_PATH, "utf-8"));
-  } catch {
-    return {};
-  }
+interface PendingState {
+  callbackPort?: string;
 }
 
-function saveSessions(sessions: Record<string, StoredSession>): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(STORE_PATH, JSON.stringify(sessions, null, 2), "utf-8");
-}
+const SCOPES = [
+  "https://www.googleapis.com/auth/tasks.readonly",
+  "https://www.googleapis.com/auth/calendar.readonly",
+  "https://www.googleapis.com/auth/userinfo.email",
+].join(" ");
 
-const sessions: Record<string, StoredSession> = loadSessions();
-
-// Ephemeral OAuth state map: state -> { callbackPort, createdAt }
-const pendingStates = new Map<
-  string,
-  { callbackPort?: string; createdAt: number }
->();
+const SESSION_PREFIX = "session:";
+const STATE_PREFIX = "oauth_state:";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-async function getValidAccessToken(sessionId: string): Promise<string> {
-  const session = sessions[sessionId];
-  if (!session) {
+function randomHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function resolveRedirectUri(env: Env, reqUrl: string): string {
+  if (env.GOOGLE_REDIRECT_URI && env.GOOGLE_REDIRECT_URI.trim()) {
+    return env.GOOGLE_REDIRECT_URI.trim();
+  }
+  const origin = new URL(reqUrl).origin;
+  return `${origin}/auth/google/callback`;
+}
+
+function extractBearer(authHeader: string | undefined): string | null {
+  if (!authHeader) return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+async function getValidAccessToken(
+  env: Env,
+  sessionToken: string
+): Promise<string> {
+  const raw = await env.SESSIONS.get(`${SESSION_PREFIX}${sessionToken}`);
+  if (!raw) {
     throw new Error("Invalid or expired session");
   }
+  const session = JSON.parse(raw) as StoredSession;
 
   const now = Math.floor(Date.now() / 1000);
   if (session.accessToken && now < session.expiresAt) {
@@ -73,8 +72,8 @@ async function getValidAccessToken(sessionId: string): Promise<string> {
   }
 
   const body = new URLSearchParams({
-    client_id: GOOGLE_CLIENT_ID,
-    client_secret: GOOGLE_CLIENT_SECRET,
+    client_id: env.GOOGLE_CLIENT_ID,
+    client_secret: env.GOOGLE_CLIENT_SECRET,
     refresh_token: session.refreshToken,
     grant_type: "refresh_token",
   });
@@ -97,7 +96,10 @@ async function getValidAccessToken(sessionId: string): Promise<string> {
 
   session.accessToken = data.access_token;
   session.expiresAt = now + (data.expires_in ?? 3600) - 60;
-  saveSessions(sessions);
+  await env.SESSIONS.put(
+    `${SESSION_PREFIX}${sessionToken}`,
+    JSON.stringify(session)
+  );
 
   return session.accessToken;
 }
@@ -133,51 +135,41 @@ function formatWhenLabel(raw: string | undefined, fallback: string): string {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-function extractBearer(authHeader: string | undefined): string | null {
-  if (!authHeader) return null;
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
 // ── Hono App ──────────────────────────────────────────────────────────────────
 
-const app = new Hono();
+const app = new Hono<{ Bindings: Env }>();
 
 app.use("*", cors());
 
 app.get("/health", (c) => {
   return c.json({
     ok: true,
-    configured: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET),
+    app: "One Day",
+    configured: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
   });
 });
 
 // 1. Start Google OAuth
-app.get("/auth/google/start", (c) => {
-  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+app.get("/auth/google/start", async (c) => {
+  if (!c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
     return c.text(
-      "Server missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET in .env",
+      "Worker missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET",
       500
     );
   }
 
   const callbackPort = c.req.query("callback_port");
-  const state = crypto.randomBytes(24).toString("hex");
-  pendingStates.set(state, {
-    callbackPort,
-    createdAt: Date.now(),
+  const state = randomHex(24);
+  const stateData: PendingState = { callbackPort };
+
+  await c.env.SESSIONS.put(`${STATE_PREFIX}${state}`, JSON.stringify(stateData), {
+    expirationTtl: 900, // 15 minutes
   });
 
-  // Clean up stale states (> 15 mins)
-  for (const [k, v] of pendingStates.entries()) {
-    if (Date.now() - v.createdAt > 15 * 60 * 1000) {
-      pendingStates.delete(k);
-    }
-  }
-
+  const redirectUri = resolveRedirectUri(c.env, c.req.url);
   const params = new URLSearchParams({
-    client_id: GOOGLE_CLIENT_ID,
-    redirect_uri: GOOGLE_REDIRECT_URI,
+    client_id: c.env.GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri,
     response_type: "code",
     scope: SCOPES,
     access_type: "offline",
@@ -196,8 +188,14 @@ app.get("/auth/google/callback", async (c) => {
   const state = c.req.query("state");
   const error = c.req.query("error");
 
-  const stateEntry = state ? pendingStates.get(state) : undefined;
-  if (state) pendingStates.delete(state);
+  let stateEntry: PendingState | null = null;
+  if (state) {
+    const rawState = await c.env.SESSIONS.get(`${STATE_PREFIX}${state}`);
+    if (rawState) {
+      stateEntry = JSON.parse(rawState) as PendingState;
+      await c.env.SESSIONS.delete(`${STATE_PREFIX}${state}`);
+    }
+  }
 
   if (error || !code || !stateEntry) {
     const msg = error || "Invalid or missing OAuth state/code";
@@ -212,11 +210,12 @@ app.get("/auth/google/callback", async (c) => {
     );
   }
 
+  const redirectUri = resolveRedirectUri(c.env, c.req.url);
   const tokenBody = new URLSearchParams({
     code,
-    client_id: GOOGLE_CLIENT_ID,
-    client_secret: GOOGLE_CLIENT_SECRET,
-    redirect_uri: GOOGLE_REDIRECT_URI,
+    client_id: c.env.GOOGLE_CLIENT_ID,
+    client_secret: c.env.GOOGLE_CLIENT_SECRET,
+    redirect_uri: redirectUri,
     grant_type: "authorization_code",
   });
 
@@ -253,16 +252,19 @@ app.get("/auth/google/callback", async (c) => {
     // non-fatal
   }
 
-  const sessionToken = crypto.randomBytes(32).toString("hex");
+  const sessionToken = randomHex(32);
   const now = Math.floor(Date.now() / 1000);
-
-  sessions[sessionToken] = {
+  const session: StoredSession = {
     accessToken: tokenJson.access_token,
     refreshToken: tokenJson.refresh_token,
     expiresAt: now + (tokenJson.expires_in ?? 3600) - 60,
     email,
   };
-  saveSessions(sessions);
+
+  await c.env.SESSIONS.put(
+    `${SESSION_PREFIX}${sessionToken}`,
+    JSON.stringify(session)
+  );
 
   if (stateEntry.callbackPort) {
     const cb = new URL(
@@ -279,36 +281,40 @@ app.get("/auth/google/callback", async (c) => {
 });
 
 // 3. Logout / Revoke
-app.post("/auth/logout", (c) => {
+app.post("/auth/logout", async (c) => {
   const token = extractBearer(c.req.header("Authorization"));
-  if (token && sessions[token]) {
-    delete sessions[token];
-    saveSessions(sessions);
+  if (token) {
+    await c.env.SESSIONS.delete(`${SESSION_PREFIX}${token}`);
   }
   return c.json({ ok: true });
 });
 
 // 4. Current user status
-app.get("/api/me", (c) => {
+app.get("/api/me", async (c) => {
   const token = extractBearer(c.req.header("Authorization"));
-  if (!token || !sessions[token]) {
+  if (!token) {
     return c.json({ error: "Unauthorized" }, 401);
   }
+  const raw = await c.env.SESSIONS.get(`${SESSION_PREFIX}${token}`);
+  if (!raw) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  const session = JSON.parse(raw) as StoredSession;
   return c.json({
     connected: true,
-    email: sessions[token].email ?? null,
+    email: session.email ?? null,
   });
 });
 
 // 5. Fetch pending Google Tasks + upcoming Google Calendar events
 app.get("/api/upcoming", async (c) => {
   const token = extractBearer(c.req.header("Authorization"));
-  if (!token || !sessions[token]) {
+  if (!token) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
   try {
-    const accessToken = await getValidAccessToken(token);
+    const accessToken = await getValidAccessToken(c.env, token);
     const now = new Date();
     const timeMin = now.toISOString();
     const timeMax = new Date(
@@ -328,6 +334,7 @@ app.get("/api/upcoming", async (c) => {
     calUrl.searchParams.set("timeMin", timeMin);
     calUrl.searchParams.set("timeMax", timeMax);
     calUrl.searchParams.set("singleEvents", "true");
+    calUrl.searchParams.set("eventTypes", "default");
     calUrl.searchParams.set("orderBy", "startTime");
     calUrl.searchParams.set("maxResults", "25");
 
@@ -386,9 +393,11 @@ app.get("/api/upcoming", async (c) => {
       };
       for (const ev of cJson.items ?? []) {
         if (ev.status === "cancelled") continue;
+        // Skip all-day events (birthdays, OOO, reminders without a specific start time)
+        if (!ev.start?.dateTime) continue;
         const title = (ev.summary ?? "").trim();
         if (!title) continue;
-        const rawTime = ev.start?.dateTime ?? ev.start?.date;
+        const rawTime = ev.start.dateTime;
         items.push({
           id: `cal:${ev.id}`,
           source: "calendar",
@@ -409,10 +418,4 @@ app.get("/api/upcoming", async (c) => {
   }
 });
 
-// ── Start Server ──────────────────────────────────────────────────────────────
-
-console.log(`One Day Google Backend listening on http://127.0.0.1:${PORT}`);
-serve({
-  fetch: app.fetch,
-  port: PORT,
-});
+export default app;
