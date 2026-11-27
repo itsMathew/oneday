@@ -1,6 +1,9 @@
 // state_machine.rs — Core focus state machine, timer tick, and category rules
 use crate::browser_listener::{BrowserActivity, BrowserMessage};
-use crate::db::{upsert_website_metadata, AppUsageDelta, DbHandle};
+use crate::db::{
+    checkpoint_session, close_session, upsert_website_metadata, write_usage_deltas, AppUsageDelta,
+    DbHandle,
+};
 use crate::win32_watcher::WindowEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -199,6 +202,7 @@ pub struct EngineInner {
     pub blocker_snoozed_until: HashMap<String, Instant>,
     pub active_blocker_target: Option<String>,
     pub blocker_paused_target: Option<String>,
+    pub target_ping_sent: bool,
 }
 
 impl EngineInner {
@@ -230,10 +234,11 @@ impl EngineInner {
             blocker_snoozed_until: HashMap::new(),
             active_blocker_target: None,
             blocker_paused_target: None,
+            target_ping_sent: false,
         }
     }
 
-    fn drain_usage_deltas(&mut self) -> Vec<AppUsageDelta> {
+    pub fn drain_usage_deltas(&mut self) -> Vec<AppUsageDelta> {
         self.pending_usage
             .drain()
             .map(|((exe_name, intent_category), seconds)| AppUsageDelta {
@@ -260,6 +265,7 @@ pub fn spawn_engine(
     usage_tx: mpsc::Sender<Vec<AppUsageDelta>>,
     distracting_set: Arc<Mutex<HashSet<String>>>,
     db: DbHandle,
+    device_id: String,
     tauri_app: tauri::AppHandle,
 ) -> SharedState {
     let inner = Arc::new(Mutex::new(EngineInner::new(distracting_set)));
@@ -277,7 +283,7 @@ pub fn spawn_engine(
 
                 // ─ Window-change events from Win32 watcher ─
                 Some(ev) = win_rx.recv() => {
-                    handle_window_event(&inner_clone, ev, &event_tx, &tauri_app).await;
+                    handle_window_event(&inner_clone, ev, &event_tx, &db, &device_id, &tauri_app).await;
                 }
 
                 // ─ Browser website activity from extension ─
@@ -323,7 +329,7 @@ async fn handle_tick(
     usage_tx: &mpsc::Sender<Vec<AppUsageDelta>>,
     app: &tauri::AppHandle,
 ) {
-    let (emit_state, emit_distraction, emit_gaming_ping, usage_batch, blocker_prompt) = {
+    let (emit_state, emit_distraction, emit_gaming_ping, emit_time_up, usage_batch, blocker_prompt) = {
         let mut s = inner.lock().unwrap();
 
         // Advance snooze
@@ -440,7 +446,7 @@ async fn handle_tick(
         };
 
         match &s.state.clone() {
-            SessionState::Active { intent_category, .. } => {
+            SessionState::Active { intent_category, target_minutes, .. } => {
                 if !s.is_paused {
                     s.elapsed_seconds += 1;
                 }
@@ -475,6 +481,19 @@ async fn handle_tick(
                     false
                 };
 
+                // Subtle target-time-done reminder for Gaming / Chilling
+                let time_up = if !s.is_paused
+                    && matches!(intent_category.as_str(), "Gaming" | "Chilling")
+                    && *target_minutes > 0
+                    && !s.target_ping_sent
+                    && s.elapsed_seconds >= (*target_minutes as u64) * 60
+                {
+                    s.target_ping_sent = true;
+                    Some((intent_category.clone(), *target_minutes))
+                } else {
+                    None
+                };
+
                 // Update elapsed in state — read the value first to avoid borrow conflict
                 let new_elapsed = s.elapsed_seconds;
                 let paused = s.is_paused;
@@ -483,9 +502,9 @@ async fn handle_tick(
                     *is_paused = paused;
                 }
 
-                (true, distraction_fired, gaming_ping, usage_batch, blocker_prompt)
+                (true, distraction_fired, gaming_ping, time_up, usage_batch, blocker_prompt)
             }
-            _ => (false, false, false, usage_batch, blocker_prompt),
+            _ => (false, false, false, None, usage_batch, blocker_prompt),
         }
     };
 
@@ -538,6 +557,12 @@ async fn handle_tick(
     if emit_gaming_ping {
         let _ = app.emit("gaming-time-ping", serde_json::json!({ "minutes": 45 }));
     }
+    if let Some((cat, mins)) = emit_time_up {
+        let _ = app.emit(
+            "session-time-up",
+            serde_json::json!({ "category": cat, "minutes": mins }),
+        );
+    }
 }
 
 // ── Window-event handler ──────────────────────────────────────────────────────
@@ -546,14 +571,64 @@ async fn handle_window_event(
     inner: &SharedState,
     ev: WindowEvent,
     event_tx: &mpsc::Sender<FocusEvent>,
+    db: &DbHandle,
+    device_id: &str,
     app: &tauri::AppHandle,
 ) {
-    // Check idle / AFK
+    // Handle Windows shutdown / logoff: flush usage and close active session immediately
+    if ev.exe_name == "__SYSTEM_SHUTDOWN__" {
+        let (sid, elapsed, deltas) = {
+            let mut s = inner.lock().unwrap();
+            let sid = s.session_id.take();
+            let elapsed = s.elapsed_seconds as i64;
+            let deltas = s.drain_usage_deltas();
+            s.state = SessionState::Unassigned;
+            s.is_paused = false;
+            (sid, elapsed, deltas)
+        };
+        write_usage_deltas(db, device_id, &deltas);
+        if let Some(id) = sid {
+            let _ = close_session(db, id, elapsed);
+        }
+        return;
+    }
+
+    // Handle Windows sleep / suspend: pause session, checkpoint elapsed, and flush usage
+    if ev.exe_name == "__SYSTEM_SUSPEND__" {
+        let (was_active, sid, elapsed, deltas) = {
+            let mut s = inner.lock().unwrap();
+            s.is_user_afk = true;
+            let was_active = matches!(s.state, SessionState::Active { .. });
+            if was_active {
+                s.is_paused = true;
+                s.state = SessionState::AFK;
+            }
+            let sid = s.session_id;
+            let elapsed = s.elapsed_seconds as i64;
+            let deltas = s.drain_usage_deltas();
+            (was_active, sid, elapsed, deltas)
+        };
+        write_usage_deltas(db, device_id, &deltas);
+        if let Some(id) = sid {
+            let _ = checkpoint_session(db, id, elapsed);
+        }
+        if was_active {
+            let _ = app.emit("session-afk", ());
+            emit_state_update(inner, app);
+        }
+        return;
+    }
+
+    // Check idle / AFK — pause active session while AFK
     if ev.is_afk {
         let was_active = {
             let mut s = inner.lock().unwrap();
             s.is_user_afk = true;
-            matches!(s.state, SessionState::Active { .. })
+            let active = matches!(s.state, SessionState::Active { .. });
+            if active {
+                s.is_paused = true;
+            }
+            active
         };
         if was_active {
             {
@@ -565,7 +640,7 @@ async fn handle_window_event(
         return;
     }
 
-    // Track latest active foreground executable & clear AFK flag (ignore One Day's own window)
+    // Track latest active foreground executable & clear AFK flag (ignore OneDay's own window)
     {
         let mut s = inner.lock().unwrap();
         s.is_user_afk = false;
@@ -725,6 +800,7 @@ async fn handle_command(
                 s.offending_app = None;
                 s.snooze_seconds = 0;
                 s.gaming_ping_seconds = 0;
+                s.target_ping_sent = false;
             }
             emit_state_update(inner, app);
             log_event(inner, event_tx, "", &label, "SessionStart").await;
@@ -738,6 +814,7 @@ async fn handle_command(
                 s.elapsed_seconds = 0;
                 s.is_paused = false;
                 s.blocker_paused_target = None;
+                s.target_ping_sent = false;
             }
             emit_state_update(inner, app);
         }
@@ -749,7 +826,7 @@ async fn handle_command(
                 let lbl = s.label.clone();
                 let tgt = s.target_minutes;
                 let elapsed = s.elapsed_seconds;
-                let paused = s.is_paused;
+                s.is_paused = false;
                 s.grace_countdown = None;
                 s.offending_app = None;
                 s.snooze_seconds = 15; // 15s grace buffer to switch back to task window
@@ -758,7 +835,7 @@ async fn handle_command(
                     task_label: lbl,
                     target_minutes: tgt,
                     elapsed_seconds: elapsed,
-                    is_paused: paused,
+                    is_paused: false,
                 };
             }
             emit_state_update(inner, app);
@@ -768,14 +845,15 @@ async fn handle_command(
             {
                 let mut s = inner.lock().unwrap();
                 s.category = "Chilling".into();
+                s.is_paused = false;
+                s.target_ping_sent = false;
                 let elapsed = s.elapsed_seconds;
-                let paused = s.is_paused;
                 s.state = SessionState::Active {
                     intent_category: "Chilling".into(),
                     task_label: String::new(),
                     target_minutes: 0,
                     elapsed_seconds: elapsed,
-                    is_paused: paused,
+                    is_paused: false,
                 };
                 s.grace_countdown = None;
                 s.offending_app = None;
@@ -787,6 +865,7 @@ async fn handle_command(
             {
                 let mut s = inner.lock().unwrap();
                 s.category = category.clone();
+                s.target_ping_sent = false;
                 let elapsed = s.elapsed_seconds;
                 let paused = s.is_paused;
                 let (old_label, old_target) = match &s.state {
@@ -825,6 +904,7 @@ async fn handle_command(
         EngineCommand::ExtendTarget(minutes) => {
             {
                 let mut s = inner.lock().unwrap();
+                s.target_ping_sent = false;
                 if let SessionState::Active { ref mut target_minutes, .. } = s.state {
                     *target_minutes = target_minutes.saturating_add(minutes);
                 }

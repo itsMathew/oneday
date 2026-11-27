@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import logoUrl from "../../Logo SVG.svg";
 import type {
   LongTermGoal,
   SessionSummary,
@@ -98,7 +99,7 @@ export const DEMO_RECENT_SESSIONS: SessionSummary[] = [
   {
     id: 1,
     category: "Building",
-    label: "One Day setup",
+    label: "OneDay setup",
     target_secs: 2700,
     actual_secs: 2700,
     started_at: "",
@@ -142,8 +143,8 @@ const TOUR_STEPS: TourStep[] = [
     id: "welcome",
     targetSelector: null,
     tab: "overview",
-    title: "Welcome to One Day",
-    body: "One Day quietly tracks your local app & website time, keeps your tasks front and center, and nudges you away from distractions. Let's take a quick tour using sample data.",
+    title: "Welcome to OneDay",
+    body: "OneDay quietly tracks your local app & website time, keeps your tasks front and center, and nudges you away from distractions. Let's take a quick tour using sample data.",
   },
   {
     id: "screentime",
@@ -172,21 +173,21 @@ const TOUR_STEPS: TourStep[] = [
     targetSelector: '[data-tour="goals-page"]',
     tab: "goals",
     title: "Long-Term Goals & Smart Blocker",
-    body: "Set goals like LeetCode Practice to deter Gaming or Chilling in the Intent Picker. One Day also watches for distracting apps & sites (like instagram.com or steam.exe) and prompts you to close them or snooze for 5m.",
+    body: "Set goals like LeetCode Practice to deter Gaming or Chilling in the Intent Picker. OneDay also watches for distracting apps & sites (like instagram.com or steam.exe) and prompts you to close them or snooze for 5m.",
   },
   {
     id: "extension",
     targetSelector: null,
     tab: "overview",
     title: "Track Websites with the Browser Extension",
-    body: "To see specific websites (like youtube.com or github.com) instead of just your browser, and to close distracting tabs in one click, install the One Day browser extension.",
+    body: "To see specific websites (like youtube.com or github.com) instead of just your browser, and to close distracting tabs in one click, install the OneDay browser extension.",
   },
   {
     id: "start-focus",
     targetSelector: '[data-tour="start-focus-btn"]',
     tab: "overview",
     title: "Start Your First Focus Session",
-    body: "Whenever you're ready, click Start Focus to pick an activity, choose a duration, and dock One Day into its minimal floating timer pill.",
+    body: "Whenever you're ready, click Start Focus to pick an activity, choose a duration, and dock OneDay into its minimal floating timer pill.",
   },
 ];
 
@@ -201,12 +202,14 @@ export function OnboardingTour({
   onStepTabChange,
   onFinish,
 }: Props) {
+  const [started, setStarted] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [spotRect, setSpotRect] = useState<DOMRect | null>(null);
 
   const step = TOUR_STEPS[stepIdx];
 
   useEffect(() => {
+    if (!started) return;
     onStepTabChange(step.tab);
     const timer = window.setTimeout(() => {
       if (!step.targetSelector) {
@@ -221,9 +224,38 @@ export function OnboardingTour({
       }
     }, 60);
     return () => clearTimeout(timer);
-  }, [stepIdx, step.tab, step.targetSelector, onStepTabChange]);
+  }, [started, stepIdx, step.tab, step.targetSelector, onStepTabChange]);
 
   const isLast = stepIdx === TOUR_STEPS.length - 1;
+
+  if (!started) {
+    return (
+      <div className="onboarding-backdrop onboarding-welcome-backdrop">
+        <div className="onboarding-welcome-card">
+          <img src={logoUrl} alt="One Day" className="onboarding-welcome-logo" />
+          <h2 className="onboarding-welcome-title">One Day</h2>
+          <p className="onboarding-welcome-sub">
+            Intentional focus &amp; local-only screen time.
+          </p>
+          <button
+            type="button"
+            className="dash-primary-btn onboarding-start-btn"
+            onClick={() => setStarted(true)}
+          >
+            <span>Start Onboarding</span>
+            <ArrowRightIcon size={14} />
+          </button>
+          <button
+            type="button"
+            className="onboarding-skip-btn"
+            onClick={onFinish}
+          >
+            Skip tour
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Position tooltip card cleanly so it never overlaps the highlighted box or clips off screen
   const cardStyle: React.CSSProperties = (() => {
@@ -259,7 +291,7 @@ export function OnboardingTour({
   })();
 
   return (
-    <div className="onboarding-backdrop">
+    <div className={`onboarding-backdrop${spotRect ? " has-spotlight" : ""}`}>
       {spotRect && (
         <div
           className="onboarding-spotlight"

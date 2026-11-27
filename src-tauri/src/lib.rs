@@ -20,8 +20,8 @@ use db::{
     remove_neutral_item as db_remove_neutral_item, rename_session as db_rename_session,
     seed_default_distracting_items, set_app_classification, set_goal_active, set_setting,
     spawn_event_writer, spawn_usage_writer, unignore_screentime_app, unignore_upcoming_item,
-    AppUsageDelta, DbHandle, IgnoredScreentimeApp, IgnoredUpcomingItem, LongTermGoal,
-    SessionSummary, TodayUsageReport,
+    write_usage_deltas, AppUsageDelta, DbHandle, IgnoredScreentimeApp, IgnoredUpcomingItem,
+    LongTermGoal, SessionSummary, TodayUsageReport,
 };
 use google::{GoogleStatus, UpcomingItem};
 use state_machine::{spawn_engine, EngineCommand, SessionState, SharedState};
@@ -124,18 +124,65 @@ async fn dismiss_nudge(state: tauri::State<'_, AppState>) -> Result<(), String> 
 
 #[tauri::command]
 async fn switch_to_chilling(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let elapsed = state.engine_state.lock().unwrap().elapsed_seconds as i64;
+    if let Some(old_sid) = state.current_session_id.lock().unwrap().take() {
+        let _ = close_session(&state.db, old_sid, elapsed);
+    }
+
+    let new_sid =
+        insert_session(&state.db, "Chilling", "Chilling", 25 * 60).map_err(|e| e.to_string())?;
+    *state.current_session_id.lock().unwrap() = Some(new_sid);
+
     state
         .cmd_tx
-        .send(EngineCommand::SwitchToChilling)
+        .send(EngineCommand::StartSession {
+            category: "Chilling".to_string(),
+            label: "Chilling".to_string(),
+            target_minutes: 25,
+            session_id: new_sid,
+        })
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn switch_category(category: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let (elapsed, old_label, old_target) = {
+        let s = state.engine_state.lock().unwrap();
+        let (lbl, tgt) = match &s.state {
+            SessionState::Active {
+                task_label,
+                target_minutes,
+                ..
+            } => (task_label.clone(), *target_minutes),
+            _ => (s.label.clone(), s.target_minutes),
+        };
+        (s.elapsed_seconds as i64, lbl, tgt)
+    };
+
+    if let Some(old_sid) = state.current_session_id.lock().unwrap().take() {
+        let _ = close_session(&state.db, old_sid, elapsed);
+    }
+
+    let new_label = if matches!(category.as_str(), "Gaming" | "Chilling") {
+        String::new()
+    } else {
+        old_label
+    };
+    let new_target = if old_target > 0 { old_target } else { 25 };
+
+    let new_sid = insert_session(&state.db, &category, &new_label, (new_target as i64) * 60)
+        .map_err(|e| e.to_string())?;
+    *state.current_session_id.lock().unwrap() = Some(new_sid);
+
     state
         .cmd_tx
-        .send(EngineCommand::SwitchCategory(category))
+        .send(EngineCommand::StartSession {
+            category,
+            label: new_label,
+            target_minutes: new_target,
+            session_id: new_sid,
+        })
         .await
         .map_err(|e| e.to_string())
 }
@@ -566,6 +613,26 @@ async fn set_onboarding_completed(
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn get_hide_island_gaming(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    let val = get_setting(&state.db, "hide_island_gaming").map_err(|e| e.to_string())?;
+    Ok(val.as_deref() == Some("1"))
+}
+
+#[tauri::command]
+async fn set_hide_island_gaming(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    set_setting(
+        &state.db,
+        "hide_island_gaming",
+        if enabled { "1" } else { "0" },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
 // ── Window resize / reposition helpers ───────────────────────────────────────
 
 fn apply_window_bounds(
@@ -905,6 +972,7 @@ pub fn run() {
                 usage_tx,
                 distracting_set.clone(),
                 db.clone(),
+                device_id.clone(),
                 app_handle.clone(),
             );
 
@@ -927,15 +995,15 @@ pub fn run() {
             let quitting = Arc::new(AtomicBool::new(false));
 
             // ── System Tray setup ────────────────────────────────────────────
-            let open_item = MenuItem::with_id(app, "open", "Open One Day", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "Open OneDay", true, None::<&str>)?;
             let picker_item =
                 MenuItem::with_id(app, "picker", "Start Focus Session", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit One Day", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit OneDay", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_item, &picker_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("One Day")
+                .tooltip("OneDay")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -1099,6 +1167,8 @@ pub fn run() {
             set_close_to_tray,
             get_onboarding_completed,
             set_onboarding_completed,
+            get_hide_island_gaming,
+            set_hide_island_gaming,
             resize_window_dashboard,
             resize_window_intent,
             resize_window_pill,
@@ -1108,6 +1178,19 @@ pub fn run() {
             resize_window_nudge,
             resize_window_blocker,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(st) = app_handle.try_state::<AppState>() {
+                    let deltas = st.engine_state.lock().unwrap().drain_usage_deltas();
+                    write_usage_deltas(&st.db, &st.device_id, &deltas);
+                    let sid = st.current_session_id.lock().unwrap().take();
+                    if let Some(id) = sid {
+                        let elapsed = st.engine_state.lock().unwrap().elapsed_seconds as i64;
+                        let _ = close_session(&st.db, id, elapsed);
+                    }
+                }
+            }
+        });
 }

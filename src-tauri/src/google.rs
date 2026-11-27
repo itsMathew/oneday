@@ -166,7 +166,7 @@ pub async fn connect_oauth(db: DbHandle) -> Result<GoogleStatus> {
                 }
 
                 let html = if session_token.is_some() {
-                    "<html><body style='font-family:sans-serif;background:#FAF7F2;color:#221E19;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;'><div style='text-align:center'><h2>Connected to One Day</h2><p>You can close this tab and return to the app.</p></div></body></html>"
+                    "<html><body style='font-family:sans-serif;background:#FAF7F2;color:#221E19;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;'><div style='text-align:center'><h2>Connected to OneDay</h2><p>You can close this tab and return to the app.</p></div></body></html>"
                 } else {
                     "<html><body style='font-family:sans-serif;background:#FAF7F2;color:#221E19;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;'><div style='text-align:center'><h2>Authorization failed</h2><p>You can close this tab and try again.</p></div></body></html>"
                 };

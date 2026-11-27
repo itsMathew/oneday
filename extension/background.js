@@ -200,7 +200,7 @@ async function sendCurrentTab(force = false) {
       await bufferOfflineSeconds(prevDomain, deltaSecs);
     }
   } catch {
-    // One Day desktop app is offline — buffer elapsed browsing time locally
+    // OneDay desktop app is offline — buffer elapsed browsing time locally
     const domainToCredit = prevDomain || domain;
     if (domainToCredit && deltaSecs > 0) {
       await bufferOfflineSeconds(domainToCredit, deltaSecs);

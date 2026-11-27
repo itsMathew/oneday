@@ -73,7 +73,7 @@ pub fn spawn_browser_listener(
 
     tauri::async_runtime::spawn(async move {
         let Ok(listener) = TcpListener::bind(LISTEN_ADDR).await else {
-            eprintln!("One Day: could not bind browser listener on {}", LISTEN_ADDR);
+            eprintln!("OneDay: could not bind browser listener on {}", LISTEN_ADDR);
             return;
         };
 
@@ -143,10 +143,10 @@ pub fn spawn_browser_listener(
                 if method == "GET" && path == "/api/health" {
                     let close_dom = close_slot.lock().unwrap().take();
                     let body = if let Some(dom) = close_dom {
-                        serde_json::json!({ "ok": true, "app": "One Day", "close_domain": dom })
+                        serde_json::json!({ "ok": true, "app": "OneDay", "close_domain": dom })
                             .to_string()
                     } else {
-                        r#"{"ok":true,"app":"One Day"}"#.to_string()
+                        r#"{"ok":true,"app":"OneDay"}"#.to_string()
                     };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",

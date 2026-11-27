@@ -362,6 +362,14 @@ pub fn close_session(conn: &DbHandle, session_id: i64, actual_secs: i64) -> Resu
     Ok(())
 }
 
+pub fn checkpoint_session(conn: &DbHandle, session_id: i64, actual_secs: i64) -> Result<()> {
+    conn.lock().unwrap().execute(
+        "UPDATE sessions SET actual_secs = ?1 WHERE id = ?2",
+        params![actual_secs, session_id],
+    )?;
+    Ok(())
+}
+
 pub fn rename_session(conn: &DbHandle, session_id: i64, label: &str) -> Result<()> {
     let clean = label.trim().chars().take(80).collect::<String>();
     conn.lock().unwrap().execute(
@@ -969,6 +977,32 @@ fn is_builtin_neutral(lower: &str) -> bool {
     )
 }
 
+pub fn write_usage_deltas(conn: &DbHandle, device_id: &str, deltas: &[AppUsageDelta]) {
+    if deltas.is_empty() {
+        return;
+    }
+    let default_date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let guard = conn.lock().unwrap();
+    let _ = guard.execute_batch("BEGIN;");
+    for d in deltas {
+        if d.exe_name.trim().is_empty() || d.seconds <= 0 {
+            continue;
+        }
+        let date = d.usage_date.as_deref().unwrap_or(&default_date);
+        let _ = guard.execute(
+            "INSERT INTO app_usage_daily (device_id, usage_date, exe_name, intent_category, total_secs, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(device_id, usage_date, exe_name, intent_category)
+             DO UPDATE SET
+                total_secs = app_usage_daily.total_secs + excluded.total_secs,
+                updated_at = excluded.updated_at",
+            params![device_id, date, d.exe_name, d.intent_category, d.seconds, now],
+        );
+    }
+    let _ = guard.execute_batch("COMMIT;");
+}
+
 /// Spawn a background writer that upserts batched per-app usage deltas into SQLite.
 pub fn spawn_usage_writer(
     conn: DbHandle,
@@ -977,29 +1011,7 @@ pub fn spawn_usage_writer(
 ) {
     tauri::async_runtime::spawn(async move {
         while let Some(deltas) = rx.recv().await {
-            if deltas.is_empty() {
-                continue;
-            }
-            let default_date = chrono::Local::now().format("%Y-%m-%d").to_string();
-            let now = chrono::Utc::now().to_rfc3339();
-            let guard = conn.lock().unwrap();
-            let _ = guard.execute_batch("BEGIN;");
-            for d in deltas {
-                if d.exe_name.trim().is_empty() || d.seconds <= 0 {
-                    continue;
-                }
-                let date = d.usage_date.as_deref().unwrap_or(&default_date);
-                let _ = guard.execute(
-                    "INSERT INTO app_usage_daily (device_id, usage_date, exe_name, intent_category, total_secs, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(device_id, usage_date, exe_name, intent_category)
-                     DO UPDATE SET
-                        total_secs = app_usage_daily.total_secs + excluded.total_secs,
-                        updated_at = excluded.updated_at",
-                    params![device_id, date, d.exe_name, d.intent_category, d.seconds, now],
-                );
-            }
-            let _ = guard.execute_batch("COMMIT;");
+            write_usage_deltas(&conn, &device_id, &deltas);
         }
     });
 }

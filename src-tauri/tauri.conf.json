@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "One Day",
+  "productName": "OneDay",
   "version": "0.1.0",
   "identifier": "com.oneday.app",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "One Day",
+        "title": "OneDay",
         "width": 1040,
         "height": 720,
         "resizable": false,

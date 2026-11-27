@@ -1,7 +1,7 @@
 [package]
 name = "oneday"
 version = "0.1.0"
-description = "One Day — Lightweight Windows distraction & focus tracker"
+description = "OneDay — Lightweight Windows distraction & focus tracker"
 authors = ["oneday"]
 edition = "2021"
 

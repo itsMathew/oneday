@@ -1,4 +1,4 @@
-// autostart.rs — Windows HKCU Run registry helper so One Day opens on boot
+// autostart.rs — Windows HKCU Run registry helper so OneDay opens on boot
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ fn resolve_autostart_exe() -> Result<PathBuf> {
         if oneday_exe.exists() {
             return Ok(oneday_exe);
         }
-        let one_day = release_dir.join("One Day.exe");
+        let one_day = release_dir.join("OneDay.exe");
         if one_day.exists() {
             return Ok(one_day);
         }

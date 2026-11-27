@@ -44,10 +44,12 @@ interface Props {
   neutralItems?: string[];
   autostart: boolean;
   closeToTray: boolean;
+  hideIslandGaming?: boolean;
   forcedTab?: "overview" | "sessions" | "goals" | "settings";
   onReplayOnboarding?: () => void;
   onToggleAutostart: (enabled: boolean) => void;
   onToggleCloseToTray: (enabled: boolean) => void;
+  onToggleHideIslandGaming?: (enabled: boolean) => void;
   onSaveGoogleConfig: (backendUrl: string) => Promise<void>;
   onConnectGoogle: () => Promise<void>;
   onDisconnectGoogle: () => Promise<void>;
@@ -100,10 +102,12 @@ export function Dashboard({
   neutralItems = [],
   autostart,
   closeToTray,
+  hideIslandGaming = false,
   forcedTab,
   onReplayOnboarding,
   onToggleAutostart,
   onToggleCloseToTray,
+  onToggleHideIslandGaming,
   onSaveGoogleConfig,
   onConnectGoogle,
   onDisconnectGoogle,
@@ -254,11 +258,11 @@ export function Dashboard({
       <header className="dash-header" data-tauri-drag-region>
         <div className="dash-brand" data-tauri-drag-region>
           <div className="picker-badge dash-brand-badge">
-            <img src={logoUrl} alt="One Day" className="dash-brand-logo" />
+            <img src={logoUrl} alt="OneDay" className="dash-brand-logo" />
           </div>
           <div data-tauri-drag-region>
             <h1 className="dash-title" data-tauri-drag-region>
-              One Day
+              OneDay
             </h1>
           </div>
         </div>
@@ -1165,7 +1169,28 @@ export function Dashboard({
                 <div>
                   <div className="pref-title">Open on Windows startup</div>
                   <div className="pref-sub">
-                    Automatically launch the release build of One Day when you sign in
+                    Automatically launch the release build of OneDay when you sign in
+                  </div>
+                </div>
+              </label>
+
+              <label className="pref-item">
+                <span className="pill-switch-wrap">
+                  <input
+                    type="checkbox"
+                    className="pill-switch-input"
+                    checked={hideIslandGaming}
+                    onChange={(e) =>
+                      onToggleHideIslandGaming &&
+                      onToggleHideIslandGaming(e.target.checked)
+                    }
+                  />
+                  <span className="pill-switch-track" />
+                </span>
+                <div>
+                  <div className="pref-title">Hide timer island while Gaming</div>
+                  <div className="pref-sub">
+                    Keep the corner island hidden during Gaming sessions (reminders still surface when time is up)
                   </div>
                 </div>
               </label>
@@ -1308,16 +1333,15 @@ export function Dashboard({
                     ignoredUpcoming.map((item) => (
                       <div key={item.item_id} className="upcoming-item">
                         <div className="upcoming-body">
-                          <div className="upcoming-title">
-                            {item.title || item.item_id}
-                          </div>
-                          <div className="upcoming-meta">
+                          <div className="ignored-title-row">
+                            <span className="upcoming-title">
+                              {item.title || item.item_id}
+                            </span>
                             {item.source && (
                               <span className={`source-tag ${item.source}`}>
                                 {item.source === "task" ? "Task" : "Calendar"}
                               </span>
                             )}
-                            <span>Hidden from picker &amp; dashboard</span>
                           </div>
                         </div>
                         <button
@@ -1354,7 +1378,6 @@ export function Dashboard({
                       <div key={app.exe_name} className="upcoming-item">
                         <div className="upcoming-body">
                           <div className="upcoming-title">{app.exe_name}</div>
-                          <div className="upcoming-meta">Hidden from screentime</div>
                         </div>
                         <button
                           type="button"

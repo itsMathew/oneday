@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Dashboard } from "./components/Dashboard";
 import { IntentPicker } from "./components/IntentPicker";
 import { TimerPill } from "./components/TimerPill";
@@ -41,9 +42,10 @@ export default function App() {
   modeRef.current = mode;
 
   const [sessionState, setSessionState] = useState<SessionState | null>(null);
-  const [nudgeReason, setNudgeReason] = useState<"distraction" | "afk" | null>(
-    null
-  );
+  const [nudgeReason, setNudgeReason] = useState<
+    "distraction" | "afk" | "time-up" | null
+  >(null);
+  const [timeUpMinutes, setTimeUpMinutes] = useState<number>(0);
   const [offendingApp, setOffendingApp] = useState<string>("");
 
   const [googleStatus, setGoogleStatus] = useState<GoogleStatus>(
@@ -66,6 +68,8 @@ export default function App() {
   } | null>(null);
   const [autostart, setAutostart] = useState<boolean>(true);
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const [hideIslandGaming, setHideIslandGaming] = useState<boolean>(false);
+  const hiddenForGamingRef = useRef<boolean>(false);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
   const [onboardingTab, setOnboardingTab] = useState<"overview" | "sessions" | "goals">("overview");
   const [pickerPrefill, setPickerPrefill] = useState<{
@@ -87,6 +91,7 @@ export default function App() {
         items,
         autoEnabled,
         trayEnabled,
+        hideGamingEnabled,
         onboarded,
       ] = await Promise.all([
         invoke<GoogleStatus>("get_google_status"),
@@ -103,6 +108,7 @@ export default function App() {
         }),
         invoke<boolean>("get_autostart"),
         invoke<boolean>("get_close_to_tray"),
+        invoke<boolean>("get_hide_island_gaming").catch(() => false),
         invoke<boolean>("get_onboarding_completed"),
       ]);
       setGoogleStatus(gStatus);
@@ -116,6 +122,7 @@ export default function App() {
       setUpcomingItems(items);
       setAutostart(autoEnabled);
       setCloseToTray(trayEnabled);
+      setHideIslandGaming(hideGamingEnabled);
       if (!onboarded) {
         setShowOnboarding(true);
       }
@@ -222,6 +229,17 @@ export default function App() {
       }
     );
 
+    const p7 = listen<{ category: string; minutes: number }>(
+      "session-time-up",
+      (ev) => {
+        getCurrentWindow().show().catch(() => {});
+        hiddenForGamingRef.current = false;
+        setTimeUpMinutes(ev.payload.minutes);
+        setNudgeReason("time-up");
+        transitionTo("nudge-card", "resize_window_nudge");
+      }
+    );
+
     // Pull current state on mount
     invoke<SessionState>("get_session_state")
       .then((state) => {
@@ -243,8 +261,26 @@ export default function App() {
       p4.then((f) => f());
       p5.then((f) => f());
       p6.then((f) => f());
+      p7.then((f) => f());
     };
   }, [refreshDashboardData, transitionTo]);
+
+  // Hide floating island completely during Gaming sessions if enabled
+  useEffect(() => {
+    const shouldHide =
+      hideIslandGaming &&
+      mode === "timer-pill" &&
+      sessionState?.kind === "Active" &&
+      sessionState.intent_category === "Gaming";
+
+    if (shouldHide && !hiddenForGamingRef.current) {
+      hiddenForGamingRef.current = true;
+      getCurrentWindow().hide().catch(() => {});
+    } else if (!shouldHide && hiddenForGamingRef.current) {
+      hiddenForGamingRef.current = false;
+      getCurrentWindow().show().catch(() => {});
+    }
+  }, [hideIslandGaming, mode, sessionState]);
 
   // Periodically refresh Today's App Time while the Dashboard is open
   useEffect(() => {
@@ -325,6 +361,11 @@ export default function App() {
   const handleToggleCloseToTray = useCallback(async (enabled: boolean) => {
     const res = await invoke<boolean>("set_close_to_tray", { enabled });
     setCloseToTray(res);
+  }, []);
+
+  const handleToggleHideIslandGaming = useCallback(async (enabled: boolean) => {
+    const res = await invoke<boolean>("set_hide_island_gaming", { enabled });
+    setHideIslandGaming(res);
   }, []);
 
   const handleSaveGoogleConfig = useCallback(async (backendUrl: string) => {
@@ -601,10 +642,12 @@ export default function App() {
             neutralItems={neutralItems}
             autostart={autostart}
             closeToTray={closeToTray}
+            hideIslandGaming={hideIslandGaming}
             forcedTab={showOnboarding ? onboardingTab : undefined}
             onReplayOnboarding={handleReplayOnboarding}
             onToggleAutostart={handleToggleAutostart}
             onToggleCloseToTray={handleToggleCloseToTray}
+            onToggleHideIslandGaming={handleToggleHideIslandGaming}
             onSaveGoogleConfig={handleSaveGoogleConfig}
             onConnectGoogle={handleConnectGoogle}
             onDisconnectGoogle={handleDisconnectGoogle}
@@ -675,9 +718,16 @@ export default function App() {
           category={
             sessionState?.kind === "Active" ? sessionState.intent_category : ""
           }
-          onBackToWork={handleBackToWork}
+          timeUpMinutes={timeUpMinutes}
+          onBackToWork={
+            nudgeReason === "time-up" ? handleEndSession : handleBackToWork
+          }
           onSwitchChilling={handleSwitchChilling}
           onSnooze={handleSnooze}
+          onExtendTenMinutes={() => {
+            handleExtendTarget(10);
+            handleCollapse();
+          }}
           onClose={handleCollapse}
         />
       )}

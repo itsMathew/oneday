@@ -1937,7 +1937,7 @@ html, body, #root {
 
 .prefs-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 12px;
 }
 
@@ -2026,8 +2026,72 @@ html, body, #root {
   position: fixed;
   inset: 0;
   z-index: 900;
-  background: rgba(22, 20, 17, 0.42);
+  background: rgba(22, 20, 17, 0.48);
   animation: fadeInSimple 240ms ease forwards;
+}
+
+.onboarding-backdrop.has-spotlight {
+  background: transparent;
+}
+
+.onboarding-welcome-backdrop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(3px);
+}
+
+.onboarding-welcome-card {
+  width: 340px;
+  background: linear-gradient(180deg, #FFFFFF 0%, var(--wheat-100) 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 32px 28px 24px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: dashboardOpen 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.onboarding-welcome-logo {
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 14px;
+}
+
+.onboarding-welcome-title {
+  font-size: 22px;
+  font-weight: 750;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.onboarding-welcome-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 22px;
+}
+
+.onboarding-start-btn {
+  width: 100%;
+  height: 38px;
+}
+
+.onboarding-skip-btn {
+  margin-top: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.onboarding-skip-btn:hover {
+  color: var(--text-primary);
 }
 
 @keyframes fadeInSimple {
@@ -2037,10 +2101,10 @@ html, body, #root {
 
 .onboarding-spotlight {
   position: fixed;
-  border-radius: 10px;
+  border-radius: 12px;
   border: 2px solid var(--cat-building-color);
-  box-shadow: 0 0 0 9999px rgba(22, 20, 17, 0.48),
-              0 0 24px rgba(150, 82, 30, 0.28);
+  box-shadow: 0 0 0 9999px rgba(22, 20, 17, 0.56),
+              0 0 24px rgba(21, 128, 61, 0.25);
   pointer-events: none;
   transition: all 260ms cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 905;
@@ -2648,4 +2712,15 @@ html, body, #root {
 .settings-grid-4 .upcoming-list {
   max-height: 224px;
   min-height: 120px;
+}
+
+.ignored-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ignored-title-row .source-tag {
+  flex-shrink: 0;
 }

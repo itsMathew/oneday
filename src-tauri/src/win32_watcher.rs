@@ -27,8 +27,12 @@ use windows::Win32::System::Threading::{
 // GetTickCount is in SystemInformation on 0.58
 use windows::Win32::System::SystemInformation::GetTickCount;
 
-// WTS_SESSION_UNLOCK constant
+// WTS_SESSION_UNLOCK & Power/Shutdown constants
 const WTS_SESSION_UNLOCK: u16 = 8;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMSUSPEND: usize = 0x0004;
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_ENDSESSION: u32 = 0x0016;
 
 // AFK threshold in milliseconds (180 seconds)
 const AFK_THRESHOLD_MS: u32 = 180_000;
@@ -194,6 +198,28 @@ unsafe extern "system" fn subclassed_wnd_proc(
                     is_afk: false,
                 });
             }
+        }
+    } else if msg == WM_POWERBROADCAST && wparam.0 == PBT_APMSUSPEND {
+        if let Some(tx) = &UNLOCK_TX {
+            let _ = tx.blocking_send(WindowEvent {
+                hwnd: hwnd.0 as isize,
+                exe_name: "__SYSTEM_SUSPEND__".into(),
+                exe_path: String::new(),
+                window_title: String::new(),
+                process_id: 0,
+                is_afk: true,
+            });
+        }
+    } else if msg == WM_QUERYENDSESSION || (msg == WM_ENDSESSION && wparam.0 != 0) {
+        if let Some(tx) = &UNLOCK_TX {
+            let _ = tx.blocking_send(WindowEvent {
+                hwnd: hwnd.0 as isize,
+                exe_name: "__SYSTEM_SHUTDOWN__".into(),
+                exe_path: String::new(),
+                window_title: String::new(),
+                process_id: 0,
+                is_afk: true,
+            });
         }
     }
 

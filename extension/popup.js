@@ -30,7 +30,7 @@ async function refresh() {
   if (bufferedSecs > 0) {
     const mins = Math.max(1, Math.round(bufferedSecs / 60));
     bufferText.style.display = "block";
-    bufferText.textContent = `Buffered offline: ${mins}m (syncs when One Day opens)`;
+    bufferText.textContent = `Buffered offline: ${mins}m (syncs when OneDay opens)`;
   } else {
     bufferText.style.display = "none";
   }
