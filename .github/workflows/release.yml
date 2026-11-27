@@ -11,9 +11,6 @@ on:
         description: 'Create as draft release?'
         type: boolean
         default: true
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: write
