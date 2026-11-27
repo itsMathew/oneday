@@ -144,7 +144,7 @@ app.use("*", cors());
 app.get("/health", (c) => {
   return c.json({
     ok: true,
-    app: "One Day",
+    app: "OneDay",
     configured: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
   });
 });
@@ -276,7 +276,7 @@ app.get("/auth/google/callback", async (c) => {
   }
 
   return c.html(
-    `<html><body style="font-family:sans-serif;background:#FAF7F2;color:#221E19;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center"><h2>Connected to One Day</h2><p>You can close this tab and return to the app.</p></div></body></html>`
+    `<html><body style="font-family:sans-serif;background:#FAF7F2;color:#221E19;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center"><h2>Connected to OneDay</h2><p>You can close this tab and return to the app.</p></div></body></html>`
   );
 });
 
@@ -388,15 +388,18 @@ app.get("/api/upcoming", async (c) => {
           summary?: string;
           description?: string;
           status?: string;
+          eventType?: string;
           start?: { dateTime?: string; date?: string };
         }>;
       };
       for (const ev of cJson.items ?? []) {
         if (ev.status === "cancelled") continue;
+        if (ev.eventType && ev.eventType !== "default") continue;
         // Skip all-day events (birthdays, OOO, reminders without a specific start time)
         if (!ev.start?.dateTime) continue;
         const title = (ev.summary ?? "").trim();
         if (!title) continue;
+        if (/\bbirthday\b/i.test(title)) continue;
         const rawTime = ev.start.dateTime;
         items.push({
           id: `cal:${ev.id}`,
