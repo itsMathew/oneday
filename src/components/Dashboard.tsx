@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import logoUrl from "../../Logo SVG.svg";
 import type {
+  DailyTrendPoint,
   GoogleStatus,
   IgnoredScreentimeApp,
   IgnoredUpcomingItem,
@@ -45,11 +47,14 @@ interface Props {
   autostart: boolean;
   closeToTray: boolean;
   hideIslandGaming?: boolean;
+  soundReminders?: boolean;
+  extensionConnected?: boolean;
   forcedTab?: "overview" | "sessions" | "goals" | "settings";
   onReplayOnboarding?: () => void;
   onToggleAutostart: (enabled: boolean) => void;
   onToggleCloseToTray: (enabled: boolean) => void;
   onToggleHideIslandGaming?: (enabled: boolean) => void;
+  onToggleSoundReminders?: (enabled: boolean) => void;
   onSaveGoogleConfig: (backendUrl: string) => Promise<void>;
   onConnectGoogle: () => Promise<void>;
   onDisconnectGoogle: () => Promise<void>;
@@ -88,6 +93,28 @@ function formatDuration(secs: number): string {
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
 }
 
+function toLocalDateStr(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatDateLabel(dateStr: string): string {
+  const today = toLocalDateStr(new Date());
+  const yestDate = new Date();
+  yestDate.setDate(yestDate.getDate() - 1);
+  const yest = toLocalDateStr(yestDate);
+  if (dateStr === today) return "Today";
+  if (dateStr === yest) return "Yesterday";
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d) return dateStr;
+  return new Date(y, m - 1, d).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export function Dashboard({
   googleStatus,
   upcomingItems,
@@ -103,11 +130,14 @@ export function Dashboard({
   autostart,
   closeToTray,
   hideIslandGaming = false,
+  soundReminders = true,
+  extensionConnected = false,
   forcedTab,
   onReplayOnboarding,
   onToggleAutostart,
   onToggleCloseToTray,
   onToggleHideIslandGaming,
+  onToggleSoundReminders,
   onSaveGoogleConfig,
   onConnectGoogle,
   onDisconnectGoogle,
@@ -153,6 +183,31 @@ export function Dashboard({
   const [quickMins, setQuickMins] = useState<number>(25);
   const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
   const [editingSessionLabel, setEditingSessionLabel] = useState("");
+  const [selectedHistoryDate, setSelectedHistoryDate] = useState<string>(toLocalDateStr());
+  const [historyUsage, setHistoryUsage] = useState<TodayUsageReport | null>(null);
+  const [weeklyTrend, setWeeklyTrend] = useState<DailyTrendPoint[]>([]);
+  const [loadingHistoryUsage, setLoadingHistoryUsage] = useState(false);
+  const [showAllHistorySessions, setShowAllHistorySessions] = useState(false);
+  const [showHistoryOtherApps, setShowHistoryOtherApps] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== "sessions") return;
+    invoke<DailyTrendPoint[]>("get_weekly_trend")
+      .then(setWeeklyTrend)
+      .catch(() => {});
+  }, [activeTab, recentSessions]);
+
+  useEffect(() => {
+    if (activeTab !== "sessions") return;
+    setLoadingHistoryUsage(true);
+    invoke<TodayUsageReport>("get_usage_for_date", { date: selectedHistoryDate })
+      .then((rep) => {
+        setHistoryUsage(rep);
+        setShowHistoryOtherApps(false);
+      })
+      .catch(() => setHistoryUsage(null))
+      .finally(() => setLoadingHistoryUsage(false));
+  }, [activeTab, selectedHistoryDate]);
 
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
@@ -281,7 +336,7 @@ export function Dashboard({
             className={`dash-nav-btn${activeTab === "sessions" ? " active" : ""}`}
             onClick={() => setActiveTab("sessions")}
           >
-            Sessions
+            History
           </button>
           <button
             type="button"
@@ -593,11 +648,24 @@ export function Dashboard({
                 <ClockIcon size={15} />
                 <h2>Screen Time</h2>
               </div>
-              {todayUsage && todayUsage.total_tracked_secs > 0 && (
-                <span className="muted-count">
-                  {formatDuration(todayUsage.total_tracked_secs)} today
+              <div className="usage-header-right">
+                <span
+                  className={`ext-status-pill${extensionConnected ? " live" : ""}`}
+                  title={
+                    extensionConnected
+                      ? "Browser extension is actively reporting website tabs"
+                      : "Tracking desktop apps only (load the browser extension for website breakdown)"
+                  }
+                >
+                  <span className="ext-status-dot" />
+                  <span>{extensionConnected ? "Extension live" : "Apps only"}</span>
                 </span>
-              )}
+                {todayUsage && todayUsage.total_tracked_secs > 0 && (
+                  <span className="muted-count">
+                    {formatDuration(todayUsage.total_tracked_secs)} today
+                  </span>
+                )}
+              </div>
             </div>
 
             {!todayUsage || todayUsage.apps.length === 0 ? (
@@ -809,25 +877,220 @@ export function Dashboard({
         </section>
       </div>
       ) : activeTab === "sessions" ? (
-        /* ── Dedicated Sessions History Page ── */
-        <div className="goals-page" data-tour="sessions-page">
-          <div className="dash-card dash-card-grow">
-            <div className="card-header">
-              <div className="card-title-group">
-                <ClockIcon size={16} />
-                <h2>Recent Sessions</h2>
-              </div>
-              <span className="muted-count">{recentSessions.length} logged</span>
+        /* ── History Page (Past Screen Time + Focus Sessions) ── */
+        <div className="history-page" data-tour="sessions-page">
+          {weeklyTrend.length > 0 && (
+            <div className="weekly-trend-strip">
+              {(() => {
+                const maxDaySecs = Math.max(
+                  1,
+                  ...weeklyTrend.map(
+                    (pt) => pt.productive_secs + pt.neutral_secs + pt.distracting_secs
+                  )
+                );
+                return weeklyTrend.map((pt) => {
+                  const total = pt.productive_secs + pt.neutral_secs + pt.distracting_secs;
+                  const stackH = total > 0 ? Math.max(4, Math.round((total / maxDaySecs) * 28)) : 0;
+                  const prodH = total > 0 ? Math.round((pt.productive_secs / total) * stackH) : 0;
+                  const distH = total > 0 ? Math.round((pt.distracting_secs / total) * stackH) : 0;
+                  const neutH = Math.max(0, stackH - prodH - distH);
+                  const [y, m, d] = pt.date.split("-").map(Number);
+                  const shortDay =
+                    pt.date === toLocalDateStr()
+                      ? "Today"
+                      : y && m && d
+                        ? new Date(y, m - 1, d).toLocaleDateString([], { weekday: "short" })
+                        : pt.date;
+                  return (
+                    <button
+                      key={pt.date}
+                      type="button"
+                      className={`trend-day-btn${selectedHistoryDate === pt.date ? " active" : ""}`}
+                      onClick={() => setSelectedHistoryDate(pt.date)}
+                      title={`${formatDateLabel(pt.date)}: ${formatDuration(pt.productive_secs)} productive, ${formatDuration(pt.distracting_secs)} distracting`}
+                    >
+                      <div className="trend-bar-track">
+                        {stackH > 0 && (
+                          <div className="trend-bar-stack" style={{ height: stackH }}>
+                            {prodH > 0 && <div className="trend-seg prod" style={{ height: prodH }} />}
+                            {neutH > 0 && <div className="trend-seg neutral" style={{ height: neutH }} />}
+                            {distH > 0 && <div className="trend-seg dist" style={{ height: distH }} />}
+                          </div>
+                        )}
+                      </div>
+                      <span className="trend-day-label">{shortDay}</span>
+                      <span className="trend-day-total">
+                        {total > 0 ? formatDuration(total) : "—"}
+                      </span>
+                    </button>
+                  );
+                });
+              })()}
             </div>
-            {recentSessions.length === 0 ? (
-              <div className="empty-state">No focus sessions logged yet.</div>
-            ) : (
-              <div className="upcoming-list">
+          )}
+
+          <div className="dash-grid history-grid">
+            {/* Left: Past Screen Time */}
+            <section className="dash-col dash-col-usage">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header compact">
+                  <div className="card-title-group">
+                    <GlobeIcon size={16} />
+                    <h2>Screen Time — {formatDateLabel(selectedHistoryDate)}</h2>
+                  </div>
+                  {historyUsage && (
+                    <span className="muted-count">
+                      {formatDuration(historyUsage.total_tracked_secs)} total
+                    </span>
+                  )}
+                </div>
+
+                {loadingHistoryUsage ? (
+                  <div className="empty-state">Loading screen time...</div>
+                ) : !historyUsage || historyUsage.apps.length === 0 ? (
+                  <div className="empty-state">
+                    No screen time recorded for {formatDateLabel(selectedHistoryDate)}.
+                  </div>
+                ) : (
+                  <>
+                    <div className="usage-insight-box">
+                      <div className="usage-summary-row">
+                        <span className="usage-pill-stat productive">
+                          Productive: {formatDuration(historyUsage.productive_secs)}
+                        </span>
+                        <span className="usage-pill-stat">
+                          Neutral: {formatDuration(historyUsage.neutral_secs ?? 0)}
+                        </span>
+                        <span className="usage-pill-stat">
+                          Distracting: {formatDuration(historyUsage.distracting_secs ?? 0)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="usage-bars">
+                      {(() => {
+                        const maxSecs = historyUsage.apps[0].total_secs || 1;
+                        const mainApps = historyUsage.apps.filter((a) => a.total_secs >= 30);
+                        const minorApps = historyUsage.apps.filter((a) => a.total_secs < 30);
+                        const visibleApps = mainApps.length > 0 ? mainApps : historyUsage.apps;
+                        const minorList = mainApps.length > 0 ? minorApps : [];
+                        const minorTotalSecs = minorList.reduce((acc, a) => acc + a.total_secs, 0);
+
+                        const renderRow = (app: (typeof historyUsage.apps)[number]) => {
+                          const pct = Math.max(4, Math.round((app.total_secs / maxSecs) * 100));
+                          const tier =
+                            app.classification ??
+                            (app.productive_secs >= app.leisure_secs + app.distracted_secs
+                              ? "productive"
+                              : "neutral");
+                          const fillClass =
+                            tier === "productive"
+                              ? "prod"
+                              : tier === "distracting"
+                                ? "distracting"
+                                : "neutral";
+                          const isWebsite = !app.exe_name.toLowerCase().endsWith(".exe");
+                          const label = app.display_name || app.exe_name;
+                          return (
+                            <div key={app.exe_name} className="usage-bar-row">
+                              <div className="usage-bar-meta">
+                                {app.icon_url ? (
+                                  <img
+                                    src={app.icon_url}
+                                    alt=""
+                                    className="usage-app-icon"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = "none";
+                                    }}
+                                  />
+                                ) : isWebsite ? (
+                                  <GlobeIcon size={16} className="usage-web-icon" />
+                                ) : null}
+                                <span className="usage-exe" title={app.exe_name}>
+                                  {label}
+                                </span>
+                                <span className="usage-time">{formatDuration(app.total_secs)}</span>
+                              </div>
+                              <div className="usage-track">
+                                <div
+                                  className={`usage-fill ${fillClass}`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <>
+                            {visibleApps.map(renderRow)}
+                            {minorList.length > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="other-apps-toggle"
+                                  onClick={() => setShowHistoryOtherApps((v) => !v)}
+                                >
+                                  <span>
+                                    {showHistoryOtherApps ? "Hide" : "Other"} ({minorList.length} under 30s)
+                                  </span>
+                                  <span>{formatDuration(minorTotalSecs)} total</span>
+                                </button>
+                                {showHistoryOtherApps && minorList.map(renderRow)}
+                              </>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+
+            {/* Right: Past Sessions */}
+            <section className="dash-col dash-col-tasks">
+              <div className="dash-card dash-card-grow">
+                <div className="card-header compact">
+                  <div className="card-title-group">
+                    <ClockIcon size={16} />
+                    <h2>Sessions</h2>
+                  </div>
+                  <div className="history-mode-toggle">
+                    <button
+                      type="button"
+                      className={`history-mode-btn${!showAllHistorySessions ? " active" : ""}`}
+                      onClick={() => setShowAllHistorySessions(false)}
+                    >
+                      {formatDateLabel(selectedHistoryDate)}
+                    </button>
+                    <button
+                      type="button"
+                      className={`history-mode-btn${showAllHistorySessions ? " active" : ""}`}
+                      onClick={() => setShowAllHistorySessions(true)}
+                    >
+                      All
+                    </button>
+                  </div>
+                </div>
+
                 {(() => {
-                  const todayStr = new Date().toDateString();
-                  const yest = new Date();
-                  yest.setDate(yest.getDate() - 1);
-                  const yestStr = yest.toDateString();
+                  const filtered = showAllHistorySessions
+                    ? recentSessions
+                    : recentSessions.filter((s) => {
+                        const d = new Date(s.started_at);
+                        return !Number.isNaN(d.getTime()) && toLocalDateStr(d) === selectedHistoryDate;
+                      });
+
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="empty-state">
+                        {showAllHistorySessions
+                          ? "No focus sessions logged yet."
+                          : `No sessions logged on ${formatDateLabel(selectedHistoryDate)}.`}
+                      </div>
+                    );
+                  }
 
                   const groups: Array<{
                     dateKey: string;
@@ -836,18 +1099,17 @@ export function Dashboard({
                     items: SessionSummary[];
                   }> = [];
 
-                  for (const s of recentSessions) {
+                  for (const s of filtered) {
                     const d = new Date(s.started_at);
-                    const dateKey = Number.isNaN(d.getTime()) ? "Unknown" : d.toDateString();
+                    const dateKey = Number.isNaN(d.getTime()) ? "Unknown" : toLocalDateStr(d);
                     let g = groups.find((x) => x.dateKey === dateKey);
                     if (!g) {
-                      const label =
-                        dateKey === todayStr
-                          ? "Today"
-                          : dateKey === yestStr
-                            ? "Yesterday"
-                            : d.toLocaleDateString([], { month: "short", day: "numeric" });
-                      g = { dateKey, label, totalSecs: 0, items: [] };
+                      g = {
+                        dateKey,
+                        label: formatDateLabel(dateKey),
+                        totalSecs: 0,
+                        items: [],
+                      };
                       groups.push(g);
                     }
                     g.totalSecs += s.actual_secs;
@@ -861,85 +1123,89 @@ export function Dashboard({
                     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
                   };
 
-                  return groups.map((group) => (
-                    <div key={group.dateKey} className="session-day-group">
-                      <div className="session-day-divider">
-                        <span>{group.label}</span>
-                        <span>{formatDuration(group.totalSecs)}</span>
-                      </div>
-                      {group.items.map((s) => {
-                        const startT = fmtTime(s.started_at);
-                        const endT = fmtTime(s.ended_at);
-                        const timeRange = startT && endT ? `${startT} – ${endT}` : startT;
-                        const qualityPct =
-                          s.target_secs > 0
-                            ? Math.min(100, Math.round((s.actual_secs / s.target_secs) * 100))
-                            : null;
-                        const isEditing = editingSessionId === s.id;
-                        return (
-                          <div key={s.id} className="recent-row">
-                            <span className={`cat-dot cat-${s.category.toLowerCase()}`} />
-                            <span className={`recent-cat cat-${s.category.toLowerCase()}`}>
-                              {s.category}
-                            </span>
-                            {isEditing ? (
-                              <input
-                                className="session-rename-input"
-                                autoFocus
-                                value={editingSessionLabel}
-                                onChange={(e) => setEditingSessionLabel(e.target.value)}
-                                onBlur={() => {
-                                  if (onRenameSession && editingSessionLabel.trim() !== s.label) {
-                                    onRenameSession(s.id, editingSessionLabel.trim());
-                                  }
-                                  setEditingSessionId(null);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    if (onRenameSession) {
-                                      onRenameSession(s.id, editingSessionLabel.trim());
-                                    }
-                                    setEditingSessionId(null);
-                                  } else if (e.key === "Escape") {
-                                    setEditingSessionId(null);
-                                  }
-                                }}
-                              />
-                            ) : (
-                              <button
-                                type="button"
-                                className="recent-label-btn"
-                                title="Click to rename session"
-                                onClick={() => {
-                                  setEditingSessionId(s.id);
-                                  setEditingSessionLabel(s.label || "");
-                                }}
-                              >
-                                {s.label || "Untitled session"}
-                              </button>
-                            )}
-                            <div className="recent-right">
-                              {qualityPct !== null && (
-                                <span
-                                  className="focus-quality-pill"
-                                  title={`Completed ${formatDuration(s.actual_secs)} of ${Math.round(s.target_secs / 60)}m target`}
-                                >
-                                  {qualityPct}% of {Math.round(s.target_secs / 60)}m
-                                </span>
-                              )}
-                              <span className="recent-dur">
-                                {timeRange ? `${timeRange} • ` : ""}
-                                {formatDuration(s.actual_secs)}
-                              </span>
-                            </div>
+                  return (
+                    <div className="upcoming-list">
+                      {groups.map((group) => (
+                        <div key={group.dateKey} className="session-day-group">
+                          <div className="session-day-divider">
+                            <span>{group.label}</span>
+                            <span>{formatDuration(group.totalSecs)}</span>
                           </div>
-                        );
-                      })}
+                          {group.items.map((s) => {
+                            const startT = fmtTime(s.started_at);
+                            const endT = fmtTime(s.ended_at);
+                            const timeRange = startT && endT ? `${startT} – ${endT}` : startT;
+                            const qualityPct =
+                              s.target_secs > 0
+                                ? Math.min(100, Math.round((s.actual_secs / s.target_secs) * 100))
+                                : null;
+                            const isEditing = editingSessionId === s.id;
+                            return (
+                              <div key={s.id} className="recent-row">
+                                <span className={`cat-dot cat-${s.category.toLowerCase()}`} />
+                                <span className={`recent-cat cat-${s.category.toLowerCase()}`}>
+                                  {s.category}
+                                </span>
+                                {isEditing ? (
+                                  <input
+                                    className="session-rename-input"
+                                    autoFocus
+                                    value={editingSessionLabel}
+                                    onChange={(e) => setEditingSessionLabel(e.target.value)}
+                                    onBlur={() => {
+                                      if (onRenameSession && editingSessionLabel.trim() !== s.label) {
+                                        onRenameSession(s.id, editingSessionLabel.trim());
+                                      }
+                                      setEditingSessionId(null);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        if (onRenameSession) {
+                                          onRenameSession(s.id, editingSessionLabel.trim());
+                                        }
+                                        setEditingSessionId(null);
+                                      } else if (e.key === "Escape") {
+                                        setEditingSessionId(null);
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="recent-label-btn"
+                                    title="Click to rename session"
+                                    onClick={() => {
+                                      setEditingSessionId(s.id);
+                                      setEditingSessionLabel(s.label || "");
+                                    }}
+                                  >
+                                    {s.label || "Untitled session"}
+                                  </button>
+                                )}
+                                <div className="recent-right">
+                                  {qualityPct !== null && (
+                                    <span
+                                      className="focus-quality-pill"
+                                      title={`Completed ${formatDuration(s.actual_secs)} of ${Math.round(s.target_secs / 60)}m target`}
+                                    >
+                                      {qualityPct}% of {Math.round(s.target_secs / 60)}m
+                                    </span>
+                                  )}
+                                  <span className="recent-dur">
+                                    {timeRange ? `${timeRange} • ` : ""}
+                                    {formatDuration(s.actual_secs)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
                     </div>
-                  ));
+                  );
                 })()}
               </div>
-            )}
+            </section>
           </div>
         </div>
       ) : activeTab === "goals" ? (
@@ -1191,6 +1457,27 @@ export function Dashboard({
                   <div className="pref-title">Hide timer island while Gaming</div>
                   <div className="pref-sub">
                     Keep the corner island hidden during Gaming sessions (reminders still surface when time is up)
+                  </div>
+                </div>
+              </label>
+
+              <label className="pref-item">
+                <span className="pill-switch-wrap">
+                  <input
+                    type="checkbox"
+                    className="pill-switch-input"
+                    checked={soundReminders}
+                    onChange={(e) =>
+                      onToggleSoundReminders &&
+                      onToggleSoundReminders(e.target.checked)
+                    }
+                  />
+                  <span className="pill-switch-track" />
+                </span>
+                <div>
+                  <div className="pref-title">Soft chime on break time up</div>
+                  <div className="pref-sub">
+                    Play a gentle two-tone chime when Gaming or Chilling time finishes (Ctrl+Shift+Space opens Quick Start anytime)
                   </div>
                 </div>
               </label>

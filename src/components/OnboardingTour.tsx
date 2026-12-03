@@ -140,33 +140,26 @@ interface TourStep {
 
 const TOUR_STEPS: TourStep[] = [
   {
-    id: "welcome",
-    targetSelector: null,
-    tab: "overview",
-    title: "Welcome to OneDay",
-    body: "OneDay quietly tracks your local app & website time, keeps your tasks front and center, and nudges you away from distractions. Let's take a quick tour using sample data.",
-  },
-  {
     id: "screentime",
     targetSelector: '[data-tour="usage-card"]',
     tab: "overview",
     title: "Screen Time",
     body: "Every app and website you use is tracked locally. Hover any row to mark it Productive, flag it to prompt when opened, or hide it.",
-    tip: "The insight box compares non-productive time against your active goals and top task.",
+    tip: "The insight box surfaces fragmentation or alerts you when a flagged distraction crosses 15 minutes.",
   },
   {
     id: "tasks",
     targetSelector: '[data-tour="tasks-card"]',
     tab: "overview",
-    title: "Tasks & Calendar",
-    body: "Add tasks right here or connect Google Tasks & Calendar. Drag any item to reorder, or click Pick to start a focus session.",
+    title: "Tasks & Quick Start",
+    body: "Add tasks right here, connect Google Tasks & Calendar, or use the Quick Start bar to launch a session in one click.",
   },
   {
     id: "sessions",
     targetSelector: '[data-tour="sessions-page"]',
     tab: "sessions",
-    title: "Session History",
-    body: "Completed focus sessions are logged here so your home screen stays clean and focused on today.",
+    title: "History & Past Screen Time",
+    body: "Browse any past day's Screen Time breakdown alongside your completed focus sessions and 7-day trend.",
   },
   {
     id: "goals",
@@ -242,7 +235,7 @@ export function OnboardingTour({
             className="dash-primary-btn onboarding-start-btn"
             onClick={() => setStarted(true)}
           >
-            <span>Start Onboarding</span>
+            <span>Get Started</span>
             <ArrowRightIcon size={14} />
           </button>
           <button

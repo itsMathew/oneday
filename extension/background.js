@@ -233,9 +233,9 @@ api.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-// Fast poll every 2s while a website is active so "Close tab" responds near-instantly
+// Poll every 1.5s so "Close tab" responds immediately even if the popup temporarily took focus
 setInterval(async () => {
-  if (!lastDomain) return;
+  if (await isPaused()) return;
   try {
     const res = await fetch("http://127.0.0.1:47321/api/health");
     if (res.ok) {
@@ -247,6 +247,6 @@ setInterval(async () => {
   } catch {
     // ignore when app offline
   }
-}, 2000);
+}, 1500);
 
 sendCurrentTab(true);

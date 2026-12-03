@@ -1937,7 +1937,7 @@ html, body, #root {
 
 .prefs-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 12px;
 }
 
@@ -2038,29 +2038,29 @@ html, body, #root {
   display: flex;
   align-items: center;
   justify-content: center;
-  backdrop-filter: blur(3px);
+  background: #FAF7F2;
+  z-index: 960;
 }
 
 .onboarding-welcome-card {
-  width: 340px;
-  background: linear-gradient(180deg, #FFFFFF 0%, var(--wheat-100) 100%);
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  padding: 32px 28px 24px;
-  box-shadow: var(--shadow-lg);
+  width: 360px;
+  background: transparent;
+  border: none;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  animation: dashboardOpen 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: dashboardOpen 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .onboarding-welcome-logo {
-  width: 60px;
-  height: 60px;
-  border-radius: 14px;
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
   border: 1px solid var(--border-subtle);
-  margin-bottom: 14px;
+  box-shadow: var(--shadow-md);
+  margin-bottom: 16px;
 }
 
 .onboarding-welcome-title {
@@ -2723,4 +2723,170 @@ html, body, #root {
 
 .ignored-title-row .source-tag {
   flex-shrink: 0;
+}
+
+/* ── History Page (Date Bar + Past Screen Time & Sessions) ────────────────── */
+.history-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.history-date-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 24px 0;
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #D5CEC2 transparent;
+}
+
+.history-date-pill {
+  border: 1px solid var(--border-subtle);
+  background: var(--wheat-50);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 12px;
+  border-radius: 99px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.history-date-pill:hover {
+  background: var(--wheat-200);
+  color: var(--text-primary);
+}
+
+.history-date-pill.active {
+  background: #221E19;
+  border-color: #221E19;
+  color: #FCFBF9;
+}
+
+.history-grid {
+  padding-top: 12px;
+}
+
+.history-mode-toggle {
+  display: inline-flex;
+  background: var(--wheat-200);
+  padding: 2px;
+  border-radius: 6px;
+  gap: 2px;
+}
+
+.history-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.history-mode-btn.active {
+  background: #FFFFFF;
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ── Extension Status Pill & 7-Day Trend Strip ────────────────────────────── */
+.usage-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ext-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--wheat-200);
+  color: var(--text-muted);
+}
+
+.ext-status-pill.live {
+  background: var(--cat-building-bg);
+  color: var(--cat-building-color);
+}
+
+.ext-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.weekly-trend-strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  padding: 10px 24px 0;
+  flex-shrink: 0;
+}
+
+.trend-day-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 6px 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--wheat-50);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.trend-day-btn:hover {
+  background: var(--wheat-200);
+}
+
+.trend-day-btn.active {
+  border-color: #221E19;
+  background: #FFFFFF;
+}
+
+.trend-bar-track {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.trend-bar-stack {
+  width: 18px;
+  border-radius: 4px 4px 2px 2px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column-reverse;
+  background: var(--wheat-200);
+}
+
+.trend-seg.prod { background: var(--cat-building-color); }
+.trend-seg.neutral { background: var(--cat-neutral-color); }
+.trend-seg.dist { background: var(--cat-chilling-color); }
+
+.trend-day-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.trend-day-total {
+  font-size: 10px;
+  color: var(--text-muted);
 }

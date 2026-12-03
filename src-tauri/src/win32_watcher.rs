@@ -33,6 +33,8 @@ const WM_POWERBROADCAST: u32 = 0x0218;
 const PBT_APMSUSPEND: usize = 0x0004;
 const WM_QUERYENDSESSION: u32 = 0x0011;
 const WM_ENDSESSION: u32 = 0x0016;
+const WM_HOTKEY: u32 = 0x0312;
+const HOTKEY_ID: i32 = 101;
 
 // AFK threshold in milliseconds (180 seconds)
 const AFK_THRESHOLD_MS: u32 = 180_000;
@@ -221,6 +223,17 @@ unsafe extern "system" fn subclassed_wnd_proc(
                 is_afk: true,
             });
         }
+    } else if msg == WM_HOTKEY && wparam.0 as i32 == HOTKEY_ID {
+        if let Some(tx) = &UNLOCK_TX {
+            let _ = tx.blocking_send(WindowEvent {
+                hwnd: hwnd.0 as isize,
+                exe_name: "__GLOBAL_HOTKEY__".into(),
+                exe_path: String::new(),
+                window_title: String::new(),
+                process_id: 0,
+                is_afk: false,
+            });
+        }
     }
 
     if let Some(prev) = PREV_WNDPROC {
@@ -273,6 +286,10 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
 
                 if !tauri_hwnd.is_invalid() {
                     let _ = WTSRegisterSessionNotification(tauri_hwnd, NOTIFY_FOR_THIS_SESSION);
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        RegisterHotKey, MOD_CONTROL, MOD_SHIFT,
+                    };
+                    let _ = RegisterHotKey(tauri_hwnd, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT, 0x20);
                     let prev_raw = SetWindowLongPtrW(
                         tauri_hwnd,
                         GWLP_WNDPROC,
@@ -372,6 +389,8 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                 // Cleanup
                 let _ = UnhookWinEvent(hook);
                 if !tauri_hwnd.is_invalid() {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+                    let _ = UnregisterHotKey(tauri_hwnd, HOTKEY_ID);
                     let _ = WTSUnRegisterSessionNotification(tauri_hwnd);
                 }
             }

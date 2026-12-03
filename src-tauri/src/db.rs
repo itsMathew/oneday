@@ -1016,11 +1016,61 @@ pub fn spawn_usage_writer(
     });
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyTrendPoint {
+    pub date: String,
+    pub productive_secs: i64,
+    pub neutral_secs: i64,
+    pub distracting_secs: i64,
+}
+
+/// Return the last 7 days (oldest to newest) of productive/neutral/distracting seconds.
+pub fn get_weekly_usage_trend(conn: &DbHandle, device_id: &str) -> Result<Vec<DailyTrendPoint>> {
+    let mut out = Vec::with_capacity(7);
+    let today = chrono::Local::now().date_naive();
+    for offset in (0..7).rev() {
+        let d = today - chrono::Duration::days(offset);
+        let date_str = d.format("%Y-%m-%d").to_string();
+        let rep = get_usage_report_for_date(conn, device_id, &date_str)?;
+        out.push(DailyTrendPoint {
+            date: date_str,
+            productive_secs: rep.productive_secs,
+            neutral_secs: rep.neutral_secs,
+            distracting_secs: rep.distracting_secs,
+        });
+    }
+    Ok(out)
+}
+
 /// Query today's per-app usage breakdown (aggregated across all local/LAN-synced devices).
 pub fn get_today_usage_report(conn: &DbHandle, device_id: &str) -> Result<TodayUsageReport> {
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    get_usage_report_for_date(conn, device_id, &date)
+}
+
+/// List all local dates (`YYYY-MM-DD`) that have recorded screen time, newest first.
+pub fn list_usage_dates(conn: &DbHandle) -> Result<Vec<String>> {
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT DISTINCT usage_date FROM app_usage_daily ORDER BY usage_date DESC LIMIT 90",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Query per-app usage breakdown for a specific `YYYY-MM-DD` date.
+pub fn get_usage_report_for_date(
+    conn: &DbHandle,
+    device_id: &str,
+    date_str: &str,
+) -> Result<TodayUsageReport> {
     use std::collections::HashMap;
 
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let date = date_str.to_string();
     let guard = conn.lock().unwrap();
     let mut stmt = guard.prepare(
         "SELECT exe_name, intent_category, SUM(total_secs) as secs

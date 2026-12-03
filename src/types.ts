@@ -91,6 +91,18 @@ export interface TodayUsageReport {
   apps: AppUsageSummary[];
 }
 
+export interface DailyTrendPoint {
+  date: string;
+  productive_secs: number;
+  neutral_secs: number;
+  distracting_secs: number;
+}
+
+export interface ExtensionStatus {
+  connected: boolean;
+  last_seen_secs: number | null;
+}
+
 export interface IgnoredUpcomingItem {
   item_id: string;
   title: string;

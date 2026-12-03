@@ -12,16 +12,16 @@ use db::{
     add_distracting_item as db_add_distracting_item, add_neutral_item as db_add_neutral_item,
     close_session, delete_goal, delete_local_task, ensure_app_metadata,
     get_logged_seconds_by_label, get_or_init_device_id, get_setting, get_today_usage_report,
-    ignore_screentime_app as db_ignore_screentime_app, ignore_upcoming_item, insert_goal,
-    insert_local_task, insert_session, list_distracting_items, list_goals,
-    list_ignored_screentime_apps, list_ignored_upcoming_ids, list_ignored_upcoming_items,
-    list_local_tasks, list_neutral_items, list_recent_sessions, open_db,
-    remove_distracting_item as db_remove_distracting_item,
+    get_usage_report_for_date, get_weekly_usage_trend, ignore_screentime_app as db_ignore_screentime_app,
+    ignore_upcoming_item, insert_goal, insert_local_task, insert_session, list_distracting_items,
+    list_goals, list_ignored_screentime_apps, list_ignored_upcoming_ids,
+    list_ignored_upcoming_items, list_local_tasks, list_neutral_items, list_recent_sessions,
+    list_usage_dates, open_db, remove_distracting_item as db_remove_distracting_item,
     remove_neutral_item as db_remove_neutral_item, rename_session as db_rename_session,
     seed_default_distracting_items, set_app_classification, set_goal_active, set_setting,
     spawn_event_writer, spawn_usage_writer, unignore_screentime_app, unignore_upcoming_item,
-    write_usage_deltas, AppUsageDelta, DbHandle, IgnoredScreentimeApp, IgnoredUpcomingItem,
-    LongTermGoal, SessionSummary, TodayUsageReport,
+    write_usage_deltas, AppUsageDelta, DailyTrendPoint, DbHandle, IgnoredScreentimeApp,
+    IgnoredUpcomingItem, LongTermGoal, SessionSummary, TodayUsageReport,
 };
 use google::{GoogleStatus, UpcomingItem};
 use state_machine::{spawn_engine, EngineCommand, SessionState, SharedState};
@@ -266,7 +266,7 @@ async fn remove_goal(id: i64, state: tauri::State<'_, AppState>) -> Result<(), S
 async fn get_recent_sessions(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SessionSummary>, String> {
-    list_recent_sessions(&state.db, 15).map_err(|e| e.to_string())
+    list_recent_sessions(&state.db, 200).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -276,6 +276,55 @@ async fn get_today_usage(
     let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     get_today_usage_report(&state.db, &state.device_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_usage_dates(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    list_usage_dates(&state.db).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_usage_for_date(
+    date: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<TodayUsageReport, String> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    if date == today {
+        let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    get_usage_report_for_date(&state.db, &state.device_id, &date).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_weekly_trend(state: tauri::State<'_, AppState>) -> Result<Vec<DailyTrendPoint>, String> {
+    let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    get_weekly_usage_trend(&state.db, &state.device_id).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct ExtensionStatus {
+    connected: bool,
+    last_seen_secs: Option<u64>,
+}
+
+#[tauri::command]
+async fn get_extension_status(state: tauri::State<'_, AppState>) -> Result<ExtensionStatus, String> {
+    let last = state.engine_state.lock().unwrap().last_browser_ping;
+    match last {
+        Some(t) => {
+            let secs = t.elapsed().as_secs();
+            Ok(ExtensionStatus {
+                connected: secs < 90,
+                last_seen_secs: Some(secs),
+            })
+        }
+        None => Ok(ExtensionStatus {
+            connected: false,
+            last_seen_secs: None,
+        }),
+    }
 }
 
 #[tauri::command]
@@ -627,6 +676,26 @@ async fn set_hide_island_gaming(
     set_setting(
         &state.db,
         "hide_island_gaming",
+        if enabled { "1" } else { "0" },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+async fn get_sound_reminders(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    let val = get_setting(&state.db, "sound_reminders").map_err(|e| e.to_string())?;
+    Ok(val.as_deref() != Some("0"))
+}
+
+#[tauri::command]
+async fn set_sound_reminders(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    set_setting(
+        &state.db,
+        "sound_reminders",
         if enabled { "1" } else { "0" },
     )
     .map_err(|e| e.to_string())?;
@@ -1117,7 +1186,7 @@ pub fn run() {
                         && !st.quitting.load(Ordering::Relaxed)
                     {
                         api.prevent_close();
-                        let _ = window.hide();
+                        let _ = app.emit("collapse-to-island", ());
                     }
                 }
             }
@@ -1139,6 +1208,10 @@ pub fn run() {
             get_recent_sessions,
             rename_session,
             get_today_usage,
+            get_usage_dates,
+            get_usage_for_date,
+            get_weekly_trend,
+            get_extension_status,
             set_app_productive,
             get_neutral_items,
             add_neutral_item,
@@ -1169,6 +1242,8 @@ pub fn run() {
             set_onboarding_completed,
             get_hide_island_gaming,
             set_hide_island_gaming,
+            get_sound_reminders,
+            set_sound_reminders,
             resize_window_dashboard,
             resize_window_intent,
             resize_window_pill,

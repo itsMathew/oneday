@@ -16,6 +16,7 @@ import {
 } from "./components/OnboardingTour";
 import type {
   AppMode,
+  ExtensionStatus,
   GoogleStatus,
   IgnoredScreentimeApp,
   IgnoredUpcomingItem,
@@ -32,6 +33,34 @@ const DEFAULT_GOOGLE_STATUS: GoogleStatus = {
   user_email: null,
   is_dev: false,
 };
+
+function playGentleChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25]; // soft C5 -> E5
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.16);
+      gain.gain.setValueAtTime(0.001, now + i * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.07, now + i * 0.16 + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.16 + 0.55);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.16);
+      osc.stop(now + i * 0.16 + 0.6);
+    });
+    window.setTimeout(() => ctx.close().catch(() => {}), 1200);
+  } catch {
+    // ignore audio errors
+  }
+}
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>("dashboard");
@@ -69,6 +98,10 @@ export default function App() {
   const [autostart, setAutostart] = useState<boolean>(true);
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [hideIslandGaming, setHideIslandGaming] = useState<boolean>(false);
+  const [soundReminders, setSoundReminders] = useState<boolean>(true);
+  const [extensionConnected, setExtensionConnected] = useState<boolean>(false);
+  const soundRemindersRef = useRef<boolean>(true);
+  soundRemindersRef.current = soundReminders;
   const hiddenForGamingRef = useRef<boolean>(false);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
   const [onboardingTab, setOnboardingTab] = useState<"overview" | "sessions" | "goals">("overview");
@@ -92,6 +125,8 @@ export default function App() {
         autoEnabled,
         trayEnabled,
         hideGamingEnabled,
+        soundEnabled,
+        extStatus,
         onboarded,
       ] = await Promise.all([
         invoke<GoogleStatus>("get_google_status"),
@@ -109,6 +144,11 @@ export default function App() {
         invoke<boolean>("get_autostart"),
         invoke<boolean>("get_close_to_tray"),
         invoke<boolean>("get_hide_island_gaming").catch(() => false),
+        invoke<boolean>("get_sound_reminders").catch(() => true),
+        invoke<ExtensionStatus>("get_extension_status").catch(() => ({
+          connected: false,
+          last_seen_secs: null,
+        })),
         invoke<boolean>("get_onboarding_completed"),
       ]);
       setGoogleStatus(gStatus);
@@ -123,6 +163,8 @@ export default function App() {
       setAutostart(autoEnabled);
       setCloseToTray(trayEnabled);
       setHideIslandGaming(hideGamingEnabled);
+      setSoundReminders(soundEnabled);
+      setExtensionConnected(extStatus.connected);
       if (!onboarded) {
         setShowOnboarding(true);
       }
@@ -232,6 +274,9 @@ export default function App() {
     const p7 = listen<{ category: string; minutes: number }>(
       "session-time-up",
       (ev) => {
+        if (soundRemindersRef.current) {
+          playGentleChime();
+        }
         getCurrentWindow().show().catch(() => {});
         hiddenForGamingRef.current = false;
         setTimeUpMinutes(ev.payload.minutes);
@@ -239,6 +284,10 @@ export default function App() {
         transitionTo("nudge-card", "resize_window_nudge");
       }
     );
+
+    const p8 = listen("collapse-to-island", () => {
+      transitionTo("timer-pill", "resize_window_pill");
+    });
 
     // Pull current state on mount
     invoke<SessionState>("get_session_state")
@@ -262,6 +311,7 @@ export default function App() {
       p5.then((f) => f());
       p6.then((f) => f());
       p7.then((f) => f());
+      p8.then((f) => f());
     };
   }, [refreshDashboardData, transitionTo]);
 
@@ -282,12 +332,15 @@ export default function App() {
     }
   }, [hideIslandGaming, mode, sessionState]);
 
-  // Periodically refresh Today's App Time while the Dashboard is open
+  // Periodically refresh Today's App Time & extension status while the Dashboard is open
   useEffect(() => {
     if (mode !== "dashboard") return;
     const id = window.setInterval(() => {
       invoke<TodayUsageReport>("get_today_usage")
         .then(setTodayUsage)
+        .catch(() => {});
+      invoke<ExtensionStatus>("get_extension_status")
+        .then((s) => setExtensionConnected(s.connected))
         .catch(() => {});
     }, 5000);
     return () => clearInterval(id);
@@ -366,6 +419,11 @@ export default function App() {
   const handleToggleHideIslandGaming = useCallback(async (enabled: boolean) => {
     const res = await invoke<boolean>("set_hide_island_gaming", { enabled });
     setHideIslandGaming(res);
+  }, []);
+
+  const handleToggleSoundReminders = useCallback(async (enabled: boolean) => {
+    const res = await invoke<boolean>("set_sound_reminders", { enabled });
+    setSoundReminders(res);
   }, []);
 
   const handleSaveGoogleConfig = useCallback(async (backendUrl: string) => {
@@ -561,11 +619,11 @@ export default function App() {
     if (sessionState?.kind === "Active") {
       await transitionTo("timer-pill", "resize_window_pill");
     } else {
-      await transitionTo("dashboard", "resize_window_dashboard", () => {
-        refreshDashboardData();
-      });
+      await getCurrentWindow().hide().catch(() => {});
+      setMode("timer-pill");
+      await invoke("resize_window_pill").catch(() => {});
     }
-  }, [blockerTarget, sessionState, transitionTo, refreshDashboardData]);
+  }, [blockerTarget, sessionState, transitionTo]);
 
   const handleSnoozeDistractingTarget = useCallback(async () => {
     const t = blockerTarget?.target;
@@ -573,14 +631,8 @@ export default function App() {
       await invoke("snooze_distracting_target", { target: t }).catch(() => {});
     }
     setBlockerTarget(null);
-    if (sessionState?.kind === "Active") {
-      await transitionTo("timer-pill", "resize_window_pill");
-    } else {
-      await transitionTo("dashboard", "resize_window_dashboard", () => {
-        refreshDashboardData();
-      });
-    }
-  }, [blockerTarget, sessionState, transitionTo, refreshDashboardData]);
+    await transitionTo("timer-pill", "resize_window_pill");
+  }, [blockerTarget, transitionTo]);
 
   const handleChillFromBlocker = useCallback(async () => {
     const t = blockerTarget?.target;
@@ -643,11 +695,14 @@ export default function App() {
             autostart={autostart}
             closeToTray={closeToTray}
             hideIslandGaming={hideIslandGaming}
+            soundReminders={soundReminders}
+            extensionConnected={extensionConnected}
             forcedTab={showOnboarding ? onboardingTab : undefined}
             onReplayOnboarding={handleReplayOnboarding}
             onToggleAutostart={handleToggleAutostart}
             onToggleCloseToTray={handleToggleCloseToTray}
             onToggleHideIslandGaming={handleToggleHideIslandGaming}
+            onToggleSoundReminders={handleToggleSoundReminders}
             onSaveGoogleConfig={handleSaveGoogleConfig}
             onConnectGoogle={handleConnectGoogle}
             onDisconnectGoogle={handleDisconnectGoogle}
@@ -692,6 +747,7 @@ export default function App() {
 
       {mode === "timer-pill" && (
         <TimerPill
+          isIdle={sessionState?.kind !== "Active"}
           state={
             sessionState?.kind === "Active"
               ? sessionState
@@ -699,7 +755,7 @@ export default function App() {
                   kind: "Active",
                   intent_category: "Building",
                   task_label: "",
-                  target_minutes: 25,
+                  target_minutes: 0,
                   elapsed_seconds: 0,
                   is_paused: false,
                 }
@@ -707,7 +763,18 @@ export default function App() {
           onEndSession={handleEndSession}
           onTogglePause={handleTogglePause}
           onExtendTarget={handleExtendTarget}
-          onSwitchCategory={handleSwitchCategory}
+          onSwitchCategory={(cat) => {
+            if (sessionState?.kind === "Active") {
+              handleSwitchCategory(cat);
+            } else {
+              handleStart(cat, "", 25);
+            }
+          }}
+          onStartFocus={() => handleOpenPicker()}
+          onOpenDashboard={handleOpenDashboard}
+          onHideToTray={() => {
+            getCurrentWindow().hide().catch(() => {});
+          }}
         />
       )}
 

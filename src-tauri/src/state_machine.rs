@@ -194,6 +194,7 @@ pub struct EngineInner {
     pub offending_pid: u32,            // pid of app that triggered blocker
     pub current_domain: Option<String>, // active website domain from browser extension
     pub domain_updated_at: Option<Instant>,
+    pub last_browser_ping: Option<Instant>,
     pub is_user_afk: bool,             // whether user is currently AFK
     pub pending_usage: HashMap<(String, String), i64>,
     pub usage_tick_counter: u32,
@@ -226,6 +227,7 @@ impl EngineInner {
             offending_pid: 0,
             current_domain: None,
             domain_updated_at: None,
+            last_browser_ping: None,
             is_user_afk: false,
             pending_usage: HashMap::new(),
             usage_tick_counter: 0,
@@ -575,6 +577,18 @@ async fn handle_window_event(
     device_id: &str,
     app: &tauri::AppHandle,
 ) {
+    // Handle global Ctrl+Shift+Space hotkey
+    if ev.exe_name == "__GLOBAL_HOTKEY__" {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        let _ = app.emit("show-intent-picker", ());
+        return;
+    }
+
     // Handle Windows shutdown / logoff: flush usage and close active session immediately
     if ev.exe_name == "__SYSTEM_SHUTDOWN__" {
         let (sid, elapsed, deltas) = {
@@ -745,6 +759,7 @@ async fn handle_browser_activity(
 
     let should_log = {
         let mut s = inner.lock().unwrap();
+        s.last_browser_ping = Some(Instant::now());
         if activity.is_active == Some(false) || cleaned.is_empty() {
             s.current_domain = None;
             s.domain_updated_at = None;

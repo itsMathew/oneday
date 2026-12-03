@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import logoUrl from "../../Logo SVG.svg";
 import type { SessionState } from "../types";
 import {
   HammerIcon,
@@ -10,14 +11,20 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  HomeIcon,
+  XIcon,
 } from "./Icons";
 
 interface Props {
+  isIdle?: boolean;
   state: SessionState & { kind: "Active" };
   onEndSession: () => void;
   onTogglePause: () => void;
   onExtendTarget: (minutes?: number) => void;
   onSwitchCategory: (category: string) => void;
+  onStartFocus?: () => void;
+  onOpenDashboard?: () => void;
+  onHideToTray?: () => void;
 }
 
 function formatTime(seconds: number): string {
@@ -69,11 +76,15 @@ const CATEGORIES = [
 ];
 
 export function TimerPill({
+  isIdle = false,
   state,
   onEndSession,
   onTogglePause,
   onExtendTarget,
   onSwitchCategory,
+  onStartFocus,
+  onOpenDashboard,
+  onHideToTray,
 }: Props) {
   const [isHovered, setIsHovered] = useState(false);
   const [addedFeedback, setAddedFeedback] = useState(false);
@@ -178,7 +189,11 @@ export function TimerPill({
       <div
         className="morph-header"
         onPointerDown={handleHeaderPointerDown}
-        title={`${currentCategory} (${formatTime(elapsed)}) — drag to move`}
+        title={
+          isIdle
+            ? "No active session — hover for quick actions or drag to move"
+            : `${currentCategory} (${formatTime(elapsed)}) — drag to move`
+        }
       >
         <div className="morph-gauge-wrapper">
           <svg
@@ -194,18 +209,26 @@ export function TimerPill({
               r="14"
               className="gauge-fill"
               style={{
-                stroke: isPaused ? "#998F7E" : theme.color,
-                strokeDasharray: isPaused ? "4 2" : "87.96",
-                strokeDashoffset: target > 0 ? strokeOffset : 0,
-                opacity: target > 0 ? 1 : 0.6,
+                stroke: isIdle ? "#A8A095" : isPaused ? "#998F7E" : theme.color,
+                strokeDasharray: isIdle ? "3 3" : isPaused ? "4 2" : "87.96",
+                strokeDashoffset: isIdle ? 0 : target > 0 ? strokeOffset : 0,
+                opacity: isIdle ? 0.55 : target > 0 ? 1 : 0.6,
               }}
             />
           </svg>
           <div
             className="morph-gauge-icon"
-            style={{ color: isPaused ? "#998F7E" : theme.color }}
+            style={{ color: isIdle ? "#78716C" : isPaused ? "#998F7E" : theme.color }}
           >
-            <ActiveIcon size={14} />
+            {isIdle ? (
+              <img
+                src={logoUrl}
+                alt="One Day"
+                style={{ width: 16, height: 16, borderRadius: 4, display: "block" }}
+              />
+            ) : (
+              <ActiveIcon size={14} />
+            )}
           </div>
         </div>
 
@@ -213,15 +236,21 @@ export function TimerPill({
           <div className="morph-cat-row">
             <span
               className="morph-cat-name"
-              style={{ color: isPaused ? "#998F7E" : theme.color }}
+              style={{ color: isIdle ? "#655D4F" : isPaused ? "#998F7E" : theme.color }}
             >
-              {currentCategory}
+              {isIdle ? "No session" : currentCategory}
             </span>
-            {isPaused && <span className="morph-paused-badge">Paused</span>}
+            {!isIdle && isPaused && <span className="morph-paused-badge">Paused</span>}
           </div>
           <span className="morph-time-text">
-            {formatTime(elapsed)}
-            {state.target_minutes > 0 ? ` / ${state.target_minutes}m` : ""}
+            {isIdle ? (
+              "Ready to focus"
+            ) : (
+              <>
+                {formatTime(elapsed)}
+                {state.target_minutes > 0 ? ` / ${state.target_minutes}m` : ""}
+              </>
+            )}
           </span>
         </div>
       </div>
@@ -230,10 +259,12 @@ export function TimerPill({
       <div className="morph-expanded-body">
         <div className="morph-divider" />
 
-        <div className="morph-section-label">Switch Activity</div>
+        <div className="morph-section-label">
+          {isIdle ? "Quick Start (25m)" : "Switch Activity"}
+        </div>
         <div className="morph-chip-grid">
           {CATEGORIES.map(({ id, label, icon: Icon }) => {
-            const isCurrent = id === currentCategory;
+            const isCurrent = !isIdle && id === currentCategory;
             const catCfg = CATEGORY_CONFIG[id];
             return (
               <button
@@ -262,41 +293,86 @@ export function TimerPill({
         </div>
 
         <div className="morph-bottom-actions">
-          <button
-            type="button"
-            className={`quick-action-btn ${isPaused ? "active-paused" : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePause();
-            }}
-            title={isPaused ? "Resume focus timer" : "Pause focus timer"}
-          >
-            {isPaused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
-            <span>{isPaused ? "Resume" : "Pause"}</span>
-          </button>
-          <button
-            type="button"
-            className={`quick-action-btn ${addedFeedback ? "active-success" : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleAddFiveMinutes();
-            }}
-            title="Add 5 minutes to duration"
-          >
-            <PlusIcon size={12} />
-            <span>{addedFeedback ? "+5m Added" : "+5m"}</span>
-          </button>
-          <button
-            type="button"
-            className="quick-action-btn danger"
-            onClick={(e) => {
-              e.stopPropagation();
-              onEndSession();
-            }}
-            title="Stop session"
-          >
-            <span>End</span>
-          </button>
+          {isIdle ? (
+            <>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStartFocus?.();
+                }}
+                title="Choose activity & duration"
+              >
+                <PlayIcon size={12} />
+                <span>Start</span>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenDashboard?.();
+                }}
+                title="Open Dashboard"
+              >
+                <HomeIcon size={12} />
+                <span>Home</span>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn danger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsHovered(false);
+                  invoke("set_pill_region_collapsed").catch(() => {});
+                  onHideToTray?.();
+                }}
+                title="Hide island to system tray"
+              >
+                <XIcon size={12} />
+                <span>Hide</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`quick-action-btn ${isPaused ? "active-paused" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTogglePause();
+                }}
+                title={isPaused ? "Resume focus timer" : "Pause focus timer"}
+              >
+                {isPaused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
+                <span>{isPaused ? "Resume" : "Pause"}</span>
+              </button>
+              <button
+                type="button"
+                className={`quick-action-btn ${addedFeedback ? "active-success" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAddFiveMinutes();
+                }}
+                title="Add 5 minutes to duration"
+              >
+                <PlusIcon size={12} />
+                <span>{addedFeedback ? "+5m Added" : "+5m"}</span>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn danger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEndSession();
+                }}
+                title="Stop session"
+              >
+                <span>End</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
