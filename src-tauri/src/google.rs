@@ -106,7 +106,7 @@ pub async fn disconnect(db: DbHandle) -> Result<()> {
     Ok(())
 }
 
-fn open_browser(url: &str) -> Result<()> {
+pub fn open_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("cmd")

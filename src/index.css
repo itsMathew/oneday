@@ -2073,12 +2073,65 @@ html, body, #root {
 .onboarding-welcome-sub {
   font-size: 13px;
   color: var(--text-secondary);
-  margin-bottom: 22px;
+  margin-bottom: 18px;
+}
+
+.onboarding-consents {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  background: var(--bg-elevated, #FFFFFF);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+}
+
+.onboarding-consent-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.onboarding-consent-item input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--cat-building-color);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.onboarding-consent-link {
+  color: var(--cat-building-color);
+  text-decoration: underline;
+  font-weight: 600;
+}
+
+.onboarding-consent-req {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.onboarding-consent-hint {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
 }
 
 .onboarding-start-btn {
   width: 100%;
   height: 38px;
+}
+
+.onboarding-start-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .onboarding-skip-btn {
@@ -2090,8 +2143,13 @@ html, body, #root {
   cursor: pointer;
 }
 
-.onboarding-skip-btn:hover {
+.onboarding-skip-btn:hover:not(:disabled) {
   color: var(--text-primary);
+}
+
+.onboarding-skip-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 @keyframes fadeInSimple {

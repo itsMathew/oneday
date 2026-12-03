@@ -6,6 +6,7 @@ mod browser_listener;
 mod db;
 mod google;
 mod state_machine;
+mod telemetry;
 mod win32_watcher;
 
 use db::{
@@ -25,6 +26,7 @@ use db::{
 };
 use google::{GoogleStatus, UpcomingItem};
 use state_machine::{spawn_engine, EngineCommand, SessionState, SharedState};
+use telemetry::TelemetryClient;
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -46,6 +48,7 @@ pub struct AppState {
     pub device_id: String,
     pub close_to_tray: Arc<AtomicBool>,
     pub quitting: Arc<AtomicBool>,
+    pub telemetry: TelemetryClient,
     pub distracting_set: Arc<Mutex<HashSet<String>>>,
     pub pending_tab_close_domain: Arc<Mutex<Option<String>>>,
     /// Track current session_id so we can close it
@@ -76,6 +79,14 @@ async fn start_session(
 
     *state.current_session_id.lock().unwrap() = Some(session_id);
 
+    state.telemetry.track(
+        "session_started",
+        Some(serde_json::json!({
+            "category": category,
+            "target_minutes": target_minutes,
+        })),
+    );
+
     state
         .cmd_tx
         .send(EngineCommand::StartSession {
@@ -92,16 +103,24 @@ async fn start_session(
 
 #[tauri::command]
 async fn stop_session(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    // Determine elapsed for DB
-    let (session_id, elapsed) = {
+    // Determine elapsed and category for DB & telemetry
+    let (session_id, elapsed, category) = {
         let engine = state.engine_state.lock().unwrap();
         let sid = engine.session_id;
         let elapsed = engine.elapsed_seconds as i64;
-        (sid, elapsed)
+        let cat = engine.category.clone();
+        (sid, elapsed, cat)
     };
 
     if let Some(sid) = session_id {
         close_session(&state.db, sid, elapsed).map_err(|e| e.to_string())?;
+        state.telemetry.track(
+            "session_ended",
+            Some(serde_json::json!({
+                "category": category,
+                "duration_minutes": elapsed / 60,
+            })),
+        );
     }
 
     state
@@ -124,14 +143,32 @@ async fn dismiss_nudge(state: tauri::State<'_, AppState>) -> Result<(), String> 
 
 #[tauri::command]
 async fn switch_to_chilling(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let elapsed = state.engine_state.lock().unwrap().elapsed_seconds as i64;
+    let (elapsed, old_cat) = {
+        let engine = state.engine_state.lock().unwrap();
+        (engine.elapsed_seconds as i64, engine.category.clone())
+    };
     if let Some(old_sid) = state.current_session_id.lock().unwrap().take() {
         let _ = close_session(&state.db, old_sid, elapsed);
+        state.telemetry.track(
+            "session_ended",
+            Some(serde_json::json!({
+                "category": old_cat,
+                "duration_minutes": elapsed / 60,
+            })),
+        );
     }
 
     let new_sid =
         insert_session(&state.db, "Chilling", "Chilling", 25 * 60).map_err(|e| e.to_string())?;
     *state.current_session_id.lock().unwrap() = Some(new_sid);
+
+    state.telemetry.track(
+        "session_started",
+        Some(serde_json::json!({
+            "category": "Chilling",
+            "target_minutes": 25,
+        })),
+    );
 
     state
         .cmd_tx
@@ -659,7 +696,45 @@ async fn set_onboarding_completed(
         "onboarding_completed",
         if completed { "1" } else { "0" },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if completed {
+        state.telemetry.track("onboarding_completed", None);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_telemetry_enabled(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.telemetry.is_enabled())
+}
+
+#[tauri::command]
+async fn set_telemetry_enabled(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    state.telemetry.set_enabled(enabled);
+    set_setting(&state.db, "telemetry_enabled", if enabled { "1" } else { "0" })
+        .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+async fn track_telemetry_event(
+    event_name: String,
+    props: Option<serde_json::Value>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    state.telemetry.track(&event_name, props);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Only https URLs are allowed".to_string());
+    }
+    google::open_browser(&url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1062,6 +1137,13 @@ pub fn run() {
                 .unwrap_or(true);
             let close_to_tray = Arc::new(AtomicBool::new(close_to_tray_val));
             let quitting = Arc::new(AtomicBool::new(false));
+            let telemetry_val = get_setting(&db, "telemetry_enabled")
+                .ok()
+                .flatten()
+                .map(|v| v != "0")
+                .unwrap_or(true);
+            let telemetry = TelemetryClient::new(Arc::new(AtomicBool::new(telemetry_val)));
+            telemetry.track("app_started", None);
 
             // ── System Tray setup ────────────────────────────────────────────
             let open_item = MenuItem::with_id(app, "open", "Open OneDay", true, None::<&str>)?;
@@ -1135,6 +1217,7 @@ pub fn run() {
                 device_id,
                 close_to_tray,
                 quitting,
+                telemetry,
                 distracting_set,
                 pending_tab_close_domain,
                 current_session_id: Arc::new(Mutex::new(None)),
@@ -1240,6 +1323,10 @@ pub fn run() {
             set_close_to_tray,
             get_onboarding_completed,
             set_onboarding_completed,
+            get_telemetry_enabled,
+            set_telemetry_enabled,
+            track_telemetry_event,
+            open_external_url,
             get_hide_island_gaming,
             set_hide_island_gaming,
             get_sound_reminders,

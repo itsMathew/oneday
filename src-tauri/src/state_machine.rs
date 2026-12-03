@@ -204,6 +204,7 @@ pub struct EngineInner {
     pub active_blocker_target: Option<String>,
     pub blocker_paused_target: Option<String>,
     pub target_ping_sent: bool,
+    pub nudged_apps: HashSet<String>,
 }
 
 impl EngineInner {
@@ -237,6 +238,7 @@ impl EngineInner {
             active_blocker_target: None,
             blocker_paused_target: None,
             target_ping_sent: false,
+            nudged_apps: HashSet::new(),
         }
     }
 
@@ -537,6 +539,9 @@ async fn handle_tick(
         // Transition to Distracted state
         {
             let mut s = inner.lock().unwrap();
+            if !offending.is_empty() {
+                s.nudged_apps.insert(offending.to_lowercase());
+            }
             s.state = SessionState::Distracted {
                 grace_remaining_seconds: 0,
                 offending_app: offending.clone(),
@@ -696,7 +701,10 @@ async fn handle_window_event(
         let s = inner.lock().unwrap();
         if let SessionState::Active { ref intent_category, .. } = s.state {
             if let Some(rule) = find_rule(intent_category) {
-                if s.snooze_seconds == 0 && !is_exe_allowed(&rule, &ev.exe_name) {
+                if s.snooze_seconds == 0
+                    && !is_exe_allowed(&rule, &ev.exe_name)
+                    && !s.nudged_apps.contains(&ev.exe_name.to_lowercase())
+                {
                     // Unapproved app — start or continue grace countdown
                     if s.grace_countdown.is_none() {
                         Some(("start_grace", rule.grace_seconds, ev.exe_name.clone()))
@@ -816,6 +824,7 @@ async fn handle_command(
                 s.snooze_seconds = 0;
                 s.gaming_ping_seconds = 0;
                 s.target_ping_sent = false;
+                s.nudged_apps.clear();
             }
             emit_state_update(inner, app);
             log_event(inner, event_tx, "", &label, "SessionStart").await;
@@ -830,6 +839,7 @@ async fn handle_command(
                 s.is_paused = false;
                 s.blocker_paused_target = None;
                 s.target_ping_sent = false;
+                s.nudged_apps.clear();
             }
             emit_state_update(inner, app);
         }
@@ -837,6 +847,15 @@ async fn handle_command(
         EngineCommand::DismissNudge => {
             {
                 let mut s = inner.lock().unwrap();
+                let dismissed_app = match &s.state {
+                    SessionState::Distracted { offending_app, .. } if !offending_app.is_empty() => {
+                        Some(offending_app.to_lowercase())
+                    }
+                    _ => s.offending_app.as_ref().map(|a| a.to_lowercase()),
+                };
+                if let Some(app_name) = dismissed_app {
+                    s.nudged_apps.insert(app_name);
+                }
                 let cat = s.category.clone();
                 let lbl = s.label.clone();
                 let tgt = s.target_minutes;

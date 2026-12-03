@@ -48,6 +48,7 @@ interface Props {
   closeToTray: boolean;
   hideIslandGaming?: boolean;
   soundReminders?: boolean;
+  telemetryEnabled?: boolean;
   extensionConnected?: boolean;
   forcedTab?: "overview" | "sessions" | "goals" | "settings";
   onReplayOnboarding?: () => void;
@@ -55,6 +56,7 @@ interface Props {
   onToggleCloseToTray: (enabled: boolean) => void;
   onToggleHideIslandGaming?: (enabled: boolean) => void;
   onToggleSoundReminders?: (enabled: boolean) => void;
+  onToggleTelemetry?: (enabled: boolean) => void;
   onSaveGoogleConfig: (backendUrl: string) => Promise<void>;
   onConnectGoogle: () => Promise<void>;
   onDisconnectGoogle: () => Promise<void>;
@@ -131,6 +133,7 @@ export function Dashboard({
   closeToTray,
   hideIslandGaming = false,
   soundReminders = true,
+  telemetryEnabled = true,
   extensionConnected = false,
   forcedTab,
   onReplayOnboarding,
@@ -138,6 +141,7 @@ export function Dashboard({
   onToggleCloseToTray,
   onToggleHideIslandGaming,
   onToggleSoundReminders,
+  onToggleTelemetry,
   onSaveGoogleConfig,
   onConnectGoogle,
   onDisconnectGoogle,
@@ -1478,6 +1482,26 @@ export function Dashboard({
                   <div className="pref-title">Soft chime on break time up</div>
                   <div className="pref-sub">
                     Play a gentle two-tone chime when Gaming or Chilling time finishes (Ctrl+Shift+Space opens Quick Start anytime)
+                  </div>
+                </div>
+              </label>
+
+              <label className="pref-item">
+                <span className="pill-switch-wrap">
+                  <input
+                    type="checkbox"
+                    className="pill-switch-input"
+                    checked={telemetryEnabled}
+                    onChange={(e) =>
+                      onToggleTelemetry && onToggleTelemetry(e.target.checked)
+                    }
+                  />
+                  <span className="pill-switch-track" />
+                </span>
+                <div>
+                  <div className="pref-title">Anonymous usage telemetry</div>
+                  <div className="pref-sub">
+                    Share coarse app version &amp; feature counts via Aptabase (never window titles, URLs, or personal data)
                   </div>
                 </div>
               </label>

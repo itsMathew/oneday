@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import logoUrl from "../../Logo SVG.svg";
+
+const PRIVACY_URL = "https://YOUR_SITE_DOMAIN/privacy";
+const TERMS_URL = "https://YOUR_SITE_DOMAIN/terms";
 import type {
   LongTermGoal,
   SessionSummary,
@@ -186,18 +190,29 @@ const TOUR_STEPS: TourStep[] = [
 
 interface Props {
   hasWebsitesTracked: boolean;
+  telemetryEnabled: boolean;
+  onToggleTelemetry: (enabled: boolean) => void;
   onStepTabChange: (tab: "overview" | "sessions" | "goals") => void;
   onFinish: () => void;
 }
 
 export function OnboardingTour({
   hasWebsitesTracked,
+  telemetryEnabled,
+  onToggleTelemetry,
   onStepTabChange,
   onFinish,
 }: Props) {
   const [started, setStarted] = useState(false);
+  const [agreedToPolicies, setAgreedToPolicies] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [spotRect, setSpotRect] = useState<DOMRect | null>(null);
+
+  const openExternal = (e: React.MouseEvent, url: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    void invoke("open_external_url", { url });
+  };
 
   const step = TOUR_STEPS[stepIdx];
 
@@ -230,9 +245,51 @@ export function OnboardingTour({
           <p className="onboarding-welcome-sub">
             Intentional focus &amp; local-only screen time.
           </p>
+          <div className="onboarding-consents">
+            <label className="onboarding-consent-item">
+              <input
+                type="checkbox"
+                checked={agreedToPolicies}
+                onChange={(e) => setAgreedToPolicies(e.target.checked)}
+              />
+              <span>
+                I agree to the{" "}
+                <a
+                  href={PRIVACY_URL}
+                  className="onboarding-consent-link"
+                  onClick={(e) => openExternal(e, PRIVACY_URL)}
+                >
+                  Privacy Policy
+                </a>{" "}
+                and{" "}
+                <a
+                  href={TERMS_URL}
+                  className="onboarding-consent-link"
+                  onClick={(e) => openExternal(e, TERMS_URL)}
+                >
+                  Terms of Service
+                </a>
+                <span className="onboarding-consent-req"> *</span>
+              </span>
+            </label>
+            <label className="onboarding-consent-item">
+              <input
+                type="checkbox"
+                checked={telemetryEnabled}
+                onChange={(e) => onToggleTelemetry(e.target.checked)}
+              />
+              <span>
+                Send anonymous usage telemetry
+                <span className="onboarding-consent-hint">
+                  App version &amp; basic feature events only—never window titles or URLs
+                </span>
+              </span>
+            </label>
+          </div>
           <button
             type="button"
             className="dash-primary-btn onboarding-start-btn"
+            disabled={!agreedToPolicies}
             onClick={() => setStarted(true)}
           >
             <span>Get Started</span>
@@ -241,6 +298,7 @@ export function OnboardingTour({
           <button
             type="button"
             className="onboarding-skip-btn"
+            disabled={!agreedToPolicies}
             onClick={onFinish}
           >
             Skip tour

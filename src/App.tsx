@@ -99,6 +99,7 @@ export default function App() {
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [hideIslandGaming, setHideIslandGaming] = useState<boolean>(false);
   const [soundReminders, setSoundReminders] = useState<boolean>(true);
+  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(true);
   const [extensionConnected, setExtensionConnected] = useState<boolean>(false);
   const soundRemindersRef = useRef<boolean>(true);
   soundRemindersRef.current = soundReminders;
@@ -126,6 +127,7 @@ export default function App() {
         trayEnabled,
         hideGamingEnabled,
         soundEnabled,
+        telemetryVal,
         extStatus,
         onboarded,
       ] = await Promise.all([
@@ -145,6 +147,7 @@ export default function App() {
         invoke<boolean>("get_close_to_tray"),
         invoke<boolean>("get_hide_island_gaming").catch(() => false),
         invoke<boolean>("get_sound_reminders").catch(() => true),
+        invoke<boolean>("get_telemetry_enabled").catch(() => true),
         invoke<ExtensionStatus>("get_extension_status").catch(() => ({
           connected: false,
           last_seen_secs: null,
@@ -164,6 +167,7 @@ export default function App() {
       setCloseToTray(trayEnabled);
       setHideIslandGaming(hideGamingEnabled);
       setSoundReminders(soundEnabled);
+      setTelemetryEnabled(telemetryVal);
       setExtensionConnected(extStatus.connected);
       if (!onboarded) {
         setShowOnboarding(true);
@@ -424,6 +428,11 @@ export default function App() {
   const handleToggleSoundReminders = useCallback(async (enabled: boolean) => {
     const res = await invoke<boolean>("set_sound_reminders", { enabled });
     setSoundReminders(res);
+  }, []);
+
+  const handleToggleTelemetry = useCallback(async (enabled: boolean) => {
+    const res = await invoke<boolean>("set_telemetry_enabled", { enabled });
+    setTelemetryEnabled(res);
   }, []);
 
   const handleSaveGoogleConfig = useCallback(async (backendUrl: string) => {
@@ -696,6 +705,7 @@ export default function App() {
             closeToTray={closeToTray}
             hideIslandGaming={hideIslandGaming}
             soundReminders={soundReminders}
+            telemetryEnabled={telemetryEnabled}
             extensionConnected={extensionConnected}
             forcedTab={showOnboarding ? onboardingTab : undefined}
             onReplayOnboarding={handleReplayOnboarding}
@@ -703,6 +713,7 @@ export default function App() {
             onToggleCloseToTray={handleToggleCloseToTray}
             onToggleHideIslandGaming={handleToggleHideIslandGaming}
             onToggleSoundReminders={handleToggleSoundReminders}
+            onToggleTelemetry={handleToggleTelemetry}
             onSaveGoogleConfig={handleSaveGoogleConfig}
             onConnectGoogle={handleConnectGoogle}
             onDisconnectGoogle={handleDisconnectGoogle}
@@ -728,6 +739,8 @@ export default function App() {
           {showOnboarding && (
             <OnboardingTour
               hasWebsitesTracked={hasWebsitesTracked}
+              telemetryEnabled={telemetryEnabled}
+              onToggleTelemetry={handleToggleTelemetry}
               onStepTabChange={setOnboardingTab}
               onFinish={handleFinishOnboarding}
             />
