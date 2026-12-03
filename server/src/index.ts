@@ -9,7 +9,7 @@ export interface Env {
   GOOGLE_CLIENT_SECRET: string;
   GOOGLE_REDIRECT_URI?: string;
 }
-// test
+
 interface StoredSession {
   accessToken: string;
   refreshToken?: string;
