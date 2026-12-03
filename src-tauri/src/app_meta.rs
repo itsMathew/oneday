@@ -5,6 +5,7 @@ pub struct ExeMetadata {
     pub display_name: String,
     pub icon_data_url: Option<String>,
 }
+//
 
 #[cfg(target_os = "windows")]
 pub fn extract_exe_metadata(exe_path: &str, fallback_exe: &str) -> ExeMetadata {
