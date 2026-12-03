@@ -91,6 +91,49 @@
         font-size: 16px;
         max-width: 600px;
       }
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        margin-top: 24px;
+      }
+      .btn-primary,
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 11px 18px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+      }
+      .btn-primary {
+        background: #221e19;
+        color: #fcfbf9;
+        border: 1px solid #221e19;
+      }
+      .btn-primary:hover {
+        background: #38322a;
+        transform: translateY(-1px);
+      }
+      .btn-secondary {
+        background: var(--inset);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      .btn-secondary:hover {
+        background: #eae3d7;
+        border-color: #d5cec2;
+        transform: translateY(-1px);
+      }
+      .btn-meta {
+        font-size: 12px;
+        font-weight: 500;
+        opacity: 0.75;
+      }
       .grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -152,6 +195,33 @@
           local-only browser extension. Track where your day goes, block distracting tabs
           when you drift, and launch focus sessions straight from your tasks.
         </p>
+        <div class="cta-row">
+          <a
+            class="btn-primary"
+            href="https://pub-190b44d335df4e4da63c2bc8b98d23fb.r2.dev/OneDay-Setup.exe"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>Download for Windows</span>
+            <span class="btn-meta">v0.1.0</span>
+          </a>
+          <a
+            class="btn-secondary"
+            href="https://addons.mozilla.org/en-US/firefox/addon/oneday-companion/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="2" y1="12" x2="22" y2="12" />
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+            </svg>
+            <span>Firefox Add-on</span>
+          </a>
+        </div>
       </section>
 
       <section class="grid">
