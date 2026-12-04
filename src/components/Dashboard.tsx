@@ -706,11 +706,21 @@ export function Dashboard({
                         <div className="what-could-do">
                           <ShieldAlertIcon size={14} className="what-icon" />
                           <div className="what-text">
-                            <strong>{formatDuration(distractingSecs)}</strong> on{" "}
-                            {topDistraction
-                              ? topDistraction.display_name || topDistraction.exe_name
-                              : "distracting sites"}{" "}
-                            today.
+                            {topDistraction && topDistraction.total_secs >= 900 ? (
+                              <>
+                                <strong>{formatDuration(topDistraction.total_secs)}</strong> on{" "}
+                                {topDistraction.display_name || topDistraction.exe_name}
+                                {distractingSecs > topDistraction.total_secs + 60
+                                  ? ` (${formatDuration(distractingSecs)} distracting total)`
+                                  : ""}{" "}
+                                today.
+                              </>
+                            ) : (
+                              <>
+                                <strong>{formatDuration(distractingSecs)}</strong> across
+                                distracting apps &amp; sites today.
+                              </>
+                            )}
                             {targetLabel
                               ? ` Ready to jump back into "${targetLabel}"?`
                               : " Ready to lock back in?"}

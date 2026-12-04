@@ -17,7 +17,7 @@ use db::{
     ignore_upcoming_item, insert_goal, insert_local_task, insert_session, list_distracting_items,
     list_goals, list_ignored_screentime_apps, list_ignored_upcoming_ids,
     list_ignored_upcoming_items, list_local_tasks, list_neutral_items, list_recent_sessions,
-    list_usage_dates, open_db, remove_distracting_item as db_remove_distracting_item,
+    list_usage_dates, list_exempt_blocker_items, open_db, remove_distracting_item as db_remove_distracting_item,
     remove_neutral_item as db_remove_neutral_item, rename_session as db_rename_session,
     seed_default_distracting_items, set_app_classification, set_goal_active, set_setting,
     spawn_event_writer, spawn_usage_writer, unignore_screentime_app, unignore_upcoming_item,
@@ -50,6 +50,7 @@ pub struct AppState {
     pub quitting: Arc<AtomicBool>,
     pub telemetry: TelemetryClient,
     pub distracting_set: Arc<Mutex<HashSet<String>>>,
+    pub exempt_set: Arc<Mutex<HashSet<String>>>,
     pub pending_tab_close_domain: Arc<Mutex<Option<String>>>,
     /// Track current session_id so we can close it
     pub current_session_id: Arc<Mutex<Option<i64>>>,
@@ -370,7 +371,10 @@ async fn set_app_productive(
     is_productive: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    set_app_classification(&state.db, &exe_name, is_productive).map_err(|e| e.to_string())
+    set_app_classification(&state.db, &exe_name, is_productive).map_err(|e| e.to_string())?;
+    let updated = list_exempt_blocker_items(&state.db).unwrap_or_default();
+    *state.exempt_set.lock().unwrap() = updated;
+    Ok(())
 }
 
 #[tauri::command]
@@ -431,7 +435,10 @@ async fn ignore_screentime_app(
     exe_name: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    db_ignore_screentime_app(&state.db, &exe_name).map_err(|e| e.to_string())
+    db_ignore_screentime_app(&state.db, &exe_name).map_err(|e| e.to_string())?;
+    let updated = list_exempt_blocker_items(&state.db).unwrap_or_default();
+    *state.exempt_set.lock().unwrap() = updated;
+    Ok(())
 }
 
 #[tauri::command]
@@ -439,7 +446,10 @@ async fn restore_screentime_app(
     exe_name: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    unignore_screentime_app(&state.db, &exe_name).map_err(|e| e.to_string())
+    unignore_screentime_app(&state.db, &exe_name).map_err(|e| e.to_string())?;
+    let updated = list_exempt_blocker_items(&state.db).unwrap_or_default();
+    *state.exempt_set.lock().unwrap() = updated;
+    Ok(())
 }
 
 #[tauri::command]
@@ -491,6 +501,8 @@ async fn add_neutral_item(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
     db_add_neutral_item(&state.db, &name).map_err(|e| e.to_string())?;
+    let updated = list_exempt_blocker_items(&state.db).unwrap_or_default();
+    *state.exempt_set.lock().unwrap() = updated;
     list_neutral_items(&state.db).map_err(|e| e.to_string())
 }
 
@@ -500,6 +512,8 @@ async fn remove_neutral_item(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
     db_remove_neutral_item(&state.db, &name).map_err(|e| e.to_string())?;
+    let updated = list_exempt_blocker_items(&state.db).unwrap_or_default();
+    *state.exempt_set.lock().unwrap() = updated;
     list_neutral_items(&state.db).map_err(|e| e.to_string())
 }
 
@@ -1048,6 +1062,8 @@ pub fn run() {
                 .into_iter()
                 .collect();
             let distracting_set = Arc::new(Mutex::new(initial_distracting));
+            let initial_exempt = list_exempt_blocker_items(&db).unwrap_or_default();
+            let exempt_set = Arc::new(Mutex::new(initial_exempt));
             let pending_tab_close_domain = Arc::new(Mutex::new(None));
 
             // ── Channels ─────────────────────────────────────────────────────
@@ -1115,6 +1131,7 @@ pub fn run() {
                 event_tx,
                 usage_tx,
                 distracting_set.clone(),
+                exempt_set.clone(),
                 db.clone(),
                 device_id.clone(),
                 app_handle.clone(),
@@ -1219,6 +1236,7 @@ pub fn run() {
                 quitting,
                 telemetry,
                 distracting_set,
+                exempt_set,
                 pending_tab_close_domain,
                 current_session_id: Arc::new(Mutex::new(None)),
                 pill_pos: Mutex::new(saved_pill_pos),

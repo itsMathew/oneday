@@ -46,7 +46,10 @@ async function closeTabsForDomain(targetDomain) {
     const toClose = tabs
       .filter((t) => {
         const dom = extractDomain(t.url);
-        return dom === clean || dom.endsWith("." + clean);
+        if (!dom) return false;
+        if (dom === clean) return true;
+        if (clean === "youtube.com" && dom === "music.youtube.com") return false;
+        return dom.endsWith("." + clean);
       })
       .map((t) => t.id)
       .filter((id) => typeof id === "number");

@@ -36,8 +36,8 @@ const WM_ENDSESSION: u32 = 0x0016;
 const WM_HOTKEY: u32 = 0x0312;
 const HOTKEY_ID: i32 = 101;
 
-// AFK threshold in milliseconds (180 seconds)
-const AFK_THRESHOLD_MS: u32 = 180_000;
+// AFK threshold in milliseconds (300 seconds = 5 minutes)
+const AFK_THRESHOLD_MS: u32 = 300_000;
 
 /// A window focus change or idle event from the Win32 watcher thread.
 #[derive(Debug, Clone)]
@@ -329,8 +329,6 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
                 SetTimer(HWND::default(), 1, 10_000, None);
 
-                let mut last_reported_afk = false;
-
                 // ── Message pump (zero polling) ───────────────────────────────
                 let mut msg = MSG::default();
                 loop {
@@ -349,7 +347,6 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                     if msg.message == WM_TIMER {
                         let afk_now = is_afk();
                         if afk_now {
-                            last_reported_afk = true;
                             let _ = tx_afk.blocking_send(WindowEvent {
                                 hwnd: 0,
                                 exe_name: String::new(),
@@ -358,27 +355,28 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                                 process_id: 0,
                                 is_afk: true,
                             });
-                        } else if last_reported_afk {
-                            last_reported_afk = false;
+                        } else {
                             use windows::Win32::UI::WindowsAndMessaging::{
                                 GetForegroundWindow, GetWindowThreadProcessId,
                             };
                             let fg = GetForegroundWindow();
-                            let mut title_buf = [0u16; 512];
-                            let title_len = GetWindowTextW(fg, &mut title_buf);
-                            let window_title =
-                                String::from_utf16_lossy(&title_buf[..title_len as usize]);
-                            let mut pid: u32 = 0;
-                            GetWindowThreadProcessId(fg, Some(&mut pid));
-                            let (exe_name, exe_path) = get_exe_info_for_pid(pid);
-                            let _ = tx_afk.blocking_send(WindowEvent {
-                                hwnd: fg.0 as isize,
-                                exe_name,
-                                exe_path,
-                                window_title,
-                                process_id: pid,
-                                is_afk: false,
-                            });
+                            if !fg.is_invalid() {
+                                let mut title_buf = [0u16; 512];
+                                let title_len = GetWindowTextW(fg, &mut title_buf);
+                                let window_title =
+                                    String::from_utf16_lossy(&title_buf[..title_len as usize]);
+                                let mut pid: u32 = 0;
+                                GetWindowThreadProcessId(fg, Some(&mut pid));
+                                let (exe_name, exe_path) = get_exe_info_for_pid(pid);
+                                let _ = tx_afk.blocking_send(WindowEvent {
+                                    hwnd: fg.0 as isize,
+                                    exe_name,
+                                    exe_path,
+                                    window_title,
+                                    process_id: pid,
+                                    is_afk: false,
+                                });
+                            }
                         }
                     }
 

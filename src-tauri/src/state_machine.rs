@@ -199,6 +199,7 @@ pub struct EngineInner {
     pub pending_usage: HashMap<(String, String), i64>,
     pub usage_tick_counter: u32,
     pub distracting_set: Arc<Mutex<HashSet<String>>>,
+    pub exempt_set: Arc<Mutex<HashSet<String>>>,
     pub blocker_candidate: Option<(String, Instant)>,
     pub blocker_snoozed_until: HashMap<String, Instant>,
     pub active_blocker_target: Option<String>,
@@ -208,7 +209,10 @@ pub struct EngineInner {
 }
 
 impl EngineInner {
-    fn new(distracting_set: Arc<Mutex<HashSet<String>>>) -> Self {
+    fn new(
+        distracting_set: Arc<Mutex<HashSet<String>>>,
+        exempt_set: Arc<Mutex<HashSet<String>>>,
+    ) -> Self {
         Self {
             state: SessionState::Unassigned,
             session_id: None,
@@ -233,6 +237,7 @@ impl EngineInner {
             pending_usage: HashMap::new(),
             usage_tick_counter: 0,
             distracting_set,
+            exempt_set,
             blocker_candidate: None,
             blocker_snoozed_until: HashMap::new(),
             active_blocker_target: None,
@@ -268,11 +273,12 @@ pub fn spawn_engine(
     event_tx: mpsc::Sender<FocusEvent>,
     usage_tx: mpsc::Sender<Vec<AppUsageDelta>>,
     distracting_set: Arc<Mutex<HashSet<String>>>,
+    exempt_set: Arc<Mutex<HashSet<String>>>,
     db: DbHandle,
     device_id: String,
     tauri_app: tauri::AppHandle,
 ) -> SharedState {
-    let inner = Arc::new(Mutex::new(EngineInner::new(distracting_set)));
+    let inner = Arc::new(Mutex::new(EngineInner::new(distracting_set, exempt_set)));
     let inner_clone = inner.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -406,7 +412,8 @@ async fn handle_tick(
         if allow_blocker {
             if let Some(key) = active_tracked_key {
                 let lower = key.to_lowercase();
-                let is_distracting = {
+                let is_exempt = s.exempt_set.lock().unwrap().contains(&lower);
+                let is_distracting = !is_exempt && {
                     let set = s.distracting_set.lock().unwrap();
                     matches_distracting(&set, &lower)
                 };

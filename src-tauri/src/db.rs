@@ -800,6 +800,30 @@ pub fn list_neutral_items(conn: &DbHandle) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Return all apps/domains that should be exempt from distracting-subdomain matching
+/// (ignored screentime items + apps/sites explicitly marked Productive or Neutral).
+pub fn list_exempt_blocker_items(conn: &DbHandle) -> Result<std::collections::HashSet<String>> {
+    let guard = conn.lock().unwrap();
+    let mut out = std::collections::HashSet::new();
+    if let Ok(mut stmt) = guard.prepare("SELECT exe_name FROM ignored_screentime_apps") {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                out.insert(r.trim().to_lowercase());
+            }
+        }
+    }
+    if let Ok(mut stmt) =
+        guard.prepare("SELECT exe_name FROM app_classifications WHERE is_productive IN (1, 2)")
+    {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                out.insert(r.trim().to_lowercase());
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn add_neutral_item(conn: &DbHandle, name: &str) -> Result<String> {
     let normalized = normalize_distracting_name(name);
     if normalized.is_empty() {
@@ -1132,14 +1156,14 @@ pub fn get_usage_report_for_date(
         }
     }
 
-    // If any specific website domain has been tracked today, hide generic browser .exe entries
+    // If specific website domains have been tracked today, hide only tiny (<30s) generic browser .exe noise
     let has_websites = by_app
         .keys()
         .any(|k| !k.to_lowercase().ends_with(".exe") && k.contains('.'));
 
     if has_websites {
-        by_app.retain(|k, _| {
-            !matches!(
+        by_app.retain(|k, acc| {
+            let is_browser = matches!(
                 k.to_lowercase().as_str(),
                 "chrome.exe"
                     | "firefox.exe"
@@ -1153,7 +1177,8 @@ pub fn get_usage_report_for_date(
                     | "arc.exe"
                     | "waterfox.exe"
                     | "librewolf.exe"
-            )
+            );
+            !is_browser || acc.total >= 30
         });
     }
 
