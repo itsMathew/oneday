@@ -7,7 +7,7 @@
   1. Builds the frontend + release exe with the Microsoft Store Tauri config.
   2. Stages ONLY the exe, manifest and assets (never target/) into build\msix\layout.
   3. Generates a self-signed dev certificate (devcert.pfx) if missing.
-  4. Packages + signs build\OneDay.msix with winapp.
+  4. Packages + signs build\msix\OneDay_<version>_x64.msix with winapp.
 
   No purchased code-signing certificate is needed: the Microsoft Store re-signs
   the package during certification.
@@ -37,13 +37,16 @@ if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
 }
 if ($env:WINAPP_CLI_TELEMETRY_OPTOUT -eq $null) { $env:WINAPP_CLI_TELEMETRY_OPTOUT = "1" }
 
-$manifest = Join-Path $root "Package.appxmanifest"
-$layout   = Join-Path $root "build\msix\layout"
-$outDir   = Join-Path $root "build\msix"
-$outMsix  = Join-Path $outDir "OneDay_0.1.0.0_x64.msix"
-$cert     = Join-Path $root "devcert.pfx"
+$manifest    = Join-Path $root "Package.appxmanifest"
+$layout      = Join-Path $root "build\msix\layout"
+$outDir      = Join-Path $root "build\msix"
+$cert        = Join-Path $root "devcert.pfx"
 
 if (-not (Test-Path $manifest)) { throw "Missing Package.appxmanifest at $manifest" }
+
+$manifestXml = [xml](Get-Content $manifest -Raw)
+$pkgVersion  = $manifestXml.Package.Identity.Version
+$outMsix     = Join-Path $outDir "OneDay_${pkgVersion}_x64.msix"
 
 # ---------------------------------------------------------------- 1. build
 if (-not $SkipBuild) {

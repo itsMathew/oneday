@@ -156,14 +156,6 @@
 
       .btn-store:hover { background: #334138; }
 
-      .btn-download {
-        background: var(--surface);
-        color: var(--green);
-        border-color: #bcd3c3;
-      }
-
-      .btn-download:hover { background: var(--green-soft); border-color: var(--green-2); }
-
       .btn-addon {
         background: transparent;
         color: var(--muted);
@@ -172,11 +164,24 @@
 
       .btn-addon:hover { color: var(--ink); border-color: var(--muted); }
 
-      .btn-meta {
-        font-size: 12px;
-        font-weight: 500;
-        opacity: 0.7;
+      .cta-group { margin-top: 30px; }
+      .cta-group .cta-row { margin-top: 0; }
+
+      .download-alt {
+        margin-top: 14px;
+        font-size: 13px;
+        color: var(--muted);
       }
+
+      .download-alt a {
+        color: var(--muted);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      .download-alt a:hover { color: var(--ink); }
+
+      .download-alt .sep { margin: 0 6px; color: var(--line); }
 
       .hero-note {
         margin-top: 18px;
@@ -416,50 +421,41 @@
             local-only browser extension. Track where your day goes, block distracting tabs
             when you drift, and launch focus sessions straight from your tasks.
           </p>
-          <div class="cta-row">
-            <a
-              class="btn btn-store"
-              href="https://apps.microsoft.com/detail/9PC4Q2XLJVRW"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-umami-event="microsoft-store"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 6.5 10.5 4v16L3 17.5z" />
-                <path d="M13.5 4 21 6.5v11L13.5 20z" />
-                <path d="m10.5 9.5 3-1.2v7.4l-3-1.2z" />
-              </svg>
-              <span>Microsoft Store</span>
-            </a>
+          <div class="cta-group">
+            <div class="cta-row">
+              <a
+                class="btn btn-store"
+                href="https://apps.microsoft.com/detail/9PC4Q2XLJVRW"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-umami-event="microsoft-store"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6.5 10.5 4v16L3 17.5z" />
+                  <path d="M13.5 4 21 6.5v11L13.5 20z" />
+                  <path d="m10.5 9.5 3-1.2v7.4l-3-1.2z" />
+                </svg>
+                <span>Microsoft Store</span>
+              </a>
 
-            <a
-              class="btn btn-download"
-              href="https://pub-190b44d335df4e4da63c2bc8b98d23fb.r2.dev/OneDay-Setup.exe"
-              data-umami-event="download-windows"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span>Download for Windows</span>
-              <span class="btn-meta">v0.1.0</span>
-            </a>
-
-            <a
-              class="btn btn-addon"
-              href="https://addons.mozilla.org/en-US/firefox/addon/oneday-companion/"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-umami-event="download-extension"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="2" y1="12" x2="22" y2="12" />
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-              </svg>
-              <span>Firefox Add-on</span>
-            </a>
+              <a
+                class="btn btn-addon"
+                href="https://addons.mozilla.org/en-US/firefox/addon/oneday-companion/"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-umami-event="download-extension"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="2" y1="12" x2="22" y2="12" />
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                </svg>
+                <span>Firefox Add-on</span>
+              </a>
+            </div>
+            <p class="download-alt">
+              or <a href="https://pub-190b44d335df4e4da63c2bc8b98d23fb.r2.dev/OneDay-Setup.exe" data-umami-event="download-windows">download the Windows installer (.exe)</a>
+            </p>
           </div>
           <p class="hero-note">No account. No tracking of your day. Your data stays on your machine.</p>
         </div>

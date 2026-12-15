@@ -1,0 +1,143 @@
+name: Publish OneDay to Microsoft Store
+
+# Updates only: the app must already be published/live in the Store.
+# Required repository secrets:
+#   AZURE_AD_TENANT_ID, SELLER_ID, AZURE_AD_APPLICATION_CLIENT_ID,
+#   AZURE_AD_APPLICATION_SECRET
+
+concurrency:
+  group: msstore-publish-oneday
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact Package.appxmanifest version, e.g. 0.1.1.0'
+        type: string
+        required: true
+      productId:
+        description: 'Microsoft Store product ID'
+        type: string
+        required: true
+        default: '9PC4Q2XLJVRW'
+
+permissions:
+  contents: read
+
+jobs:
+  publish-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install Windows App CLI
+        shell: pwsh
+        run: |
+          winget install --id Microsoft.WinAppCli -e `
+            --accept-source-agreements --accept-package-agreements --disable-interactivity
+          $env:Path += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          $winapp = Get-Command winapp -ErrorAction SilentlyContinue
+          if (-not $winapp) { throw 'winapp CLI not found after winget install.' }
+          Write-Host "winapp: $($winapp.Source)"
+
+      - name: Verify release version
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:EXPECTED_VERSION -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            throw 'Version must be four-part, e.g. 0.1.1.0.'
+          }
+
+          [xml]$manifest = Get-Content 'Package.appxmanifest' -Raw
+          $manifestVersion = $manifest.Package.Identity.Version
+          if ($manifestVersion -ne $env:EXPECTED_VERSION) {
+            throw "Package.appxmanifest version is $manifestVersion, expected $env:EXPECTED_VERSION. Bump it before publishing."
+          }
+
+          $tauri = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $expectedTauriVersion = ($env:EXPECTED_VERSION -split '\.')[0..2] -join '.'
+          if ($tauri.version -ne $expectedTauriVersion) {
+            throw "src-tauri/tauri.conf.json version is $($tauri.version), expected $expectedTauriVersion."
+          }
+
+          Write-Host "Version check passed: MSIX $manifestVersion, Tauri $($tauri.version)"
+
+      - name: Validate Store secrets
+        shell: pwsh
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+        run: |
+          foreach ($name in @('AZURE_AD_TENANT_ID', 'SELLER_ID', 'AZURE_AD_APPLICATION_CLIENT_ID', 'AZURE_AD_APPLICATION_SECRET')) {
+            $value = (Get-Item -Path "Env:$name" -ErrorAction SilentlyContinue).Value
+            if (-not $value) { throw "Missing required repository secret: $name" }
+          }
+          Write-Host 'Store secrets present.'
+
+      - name: Configure Microsoft Store CLI
+        uses: microsoft/microsoft-store-apppublisher@v1.4
+
+      - name: Reconfigure Store credentials
+        shell: pwsh
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+        run: |
+          msstore reconfigure `
+            --tenantId $env:AZURE_AD_TENANT_ID `
+            --sellerId $env:SELLER_ID `
+            --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID `
+            --clientSecret $env:AZURE_AD_APPLICATION_SECRET
+
+      - name: Build unsigned MSIX
+        shell: pwsh
+        run: |
+          .\scripts\build-msix.ps1 -Unsigned
+          $msix = Get-ChildItem 'build\msix' -Filter 'OneDay_*.msix' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $msix) { throw 'No MSIX produced in build\msix.' }
+          Write-Host "MSIX: $($msix.FullName)"
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneDay-MSIX-${{ inputs.version }}
+          path: build/msix/*.msix
+          if-no-files-found: error
+
+      - name: Publish update to Microsoft Store
+        shell: pwsh
+        env:
+          STORE_PRODUCT_ID: ${{ inputs.productId }}
+        run: |
+          $msix = Get-ChildItem 'build\msix' -Filter 'OneDay_*.msix' |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $msix) { throw 'No MSIX found to publish.' }
+          Write-Host "Publishing $($msix.Name) to Store product $env:STORE_PRODUCT_ID"
+          msstore publish $msix.FullName -id $env:STORE_PRODUCT_ID
