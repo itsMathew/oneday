@@ -9,11 +9,22 @@ import {
   ArrowRightIcon,
   CalendarIcon,
   CheckSquareIcon,
+  ClockIcon,
   HomeIcon,
   ShieldAlertIcon,
 } from "./Icons";
+import { readLastIntent } from "../lastIntent";
 
 type Category = "Building" | "Learning" | "Gaming" | "Chilling";
+
+function isCategory(value: string): value is Category {
+  return (
+    value === "Building" ||
+    value === "Learning" ||
+    value === "Gaming" ||
+    value === "Chilling"
+  );
+}
 
 interface CategoryOption {
   id: Category;
@@ -50,9 +61,18 @@ export function IntentPicker({
   onStart,
   onOpenDashboard,
 }: Props) {
-  const [category, setCategory] = useState<Category | null>(null);
-  const [label, setLabel] = useState("");
-  const [targetMinutes, setTargetMinutes] = useState<number | null>(25);
+  const [lastIntent] = useState(readLastIntent);
+  const [category, setCategory] = useState<Category | null>(
+    prefill && isCategory(prefill.category)
+      ? prefill.category
+      : lastIntent && isCategory(lastIntent.category)
+      ? lastIntent.category
+      : null
+  );
+  const [label, setLabel] = useState(prefill?.label ?? "");
+  const [targetMinutes, setTargetMinutes] = useState<number>(
+    lastIntent?.minutes ?? 25
+  );
   const [deterredByGoal, setDeterredByGoal] = useState<LongTermGoal | null>(null);
   const [bypassedGoalIds, setBypassedGoalIds] = useState<number[]>([]);
 
@@ -110,7 +130,23 @@ export function IntentPicker({
     setDeterredByGoal(null);
   };
 
-  const canStart = category !== null && targetMinutes !== null && !deterredByGoal;
+  const canStart = category !== null && !deterredByGoal;
+
+  const durationPresets =
+    lastIntent &&
+    lastIntent.minutes > 0 &&
+    ![25, 45, 90].includes(lastIntent.minutes)
+      ? [
+          { label: `${lastIntent.minutes}m`, value: lastIntent.minutes },
+          ...TIME_PRESETS,
+        ]
+      : TIME_PRESETS;
+
+  const canRepeatLast =
+    Boolean(lastIntent?.label.trim()) &&
+    Boolean(lastIntent && isCategory(lastIntent.category)) &&
+    !prefill &&
+    !deterredByGoal;
 
   return (
     <div className="intent-picker">
@@ -131,6 +167,26 @@ export function IntentPicker({
           <HomeIcon size={14} />
         </button>
       </div>
+
+      {canRepeatLast && lastIntent && isCategory(lastIntent.category) && (
+        <button
+          type="button"
+          className="picker-repeat-btn"
+          onClick={() =>
+            onStart(lastIntent.category, lastIntent.label, lastIntent.minutes)
+          }
+          title="Start the same session again"
+        >
+          <ClockIcon size={12} />
+          <span className="picker-repeat-label">
+            Repeat “{lastIntent.label}”
+          </span>
+          <span className="picker-repeat-dur">
+            {lastIntent.minutes > 0 ? `${lastIntent.minutes}m` : "Open"}
+          </span>
+          <ArrowRightIcon size={12} />
+        </button>
+      )}
 
       {/* ── Pending Google Tasks & Calendar Events ── */}
       {upcomingItems.length > 0 && !deterredByGoal && (
@@ -227,7 +283,7 @@ export function IntentPicker({
 
           <div className="picker-section-label">Duration</div>
           <div className="time-presets">
-            {TIME_PRESETS.map((p) => (
+            {durationPresets.map((p) => (
               <button
                 key={p.label}
                 type="button"
@@ -243,7 +299,7 @@ export function IntentPicker({
             type="button"
             className="start-btn"
             disabled={!canStart}
-            onClick={() => canStart && onStart(category!, label, targetMinutes!)}
+            onClick={() => canStart && onStart(category!, label, targetMinutes)}
           >
             <span>Begin Session</span>
             <ArrowRightIcon size={15} />

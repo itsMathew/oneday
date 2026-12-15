@@ -7,13 +7,8 @@ import { IntentPicker } from "./components/IntentPicker";
 import { TimerPill } from "./components/TimerPill";
 import { NudgeCard } from "./components/NudgeCard";
 import { BlockerCard } from "./components/BlockerCard";
-import {
-  DEMO_GOALS,
-  DEMO_RECENT_SESSIONS,
-  DEMO_TODAY_USAGE,
-  DEMO_UPCOMING_ITEMS,
-  OnboardingTour,
-} from "./components/OnboardingTour";
+import { OnboardingTour } from "./components/OnboardingTour";
+import { readLastIntent, saveLastIntent } from "./lastIntent";
 import type {
   AppMode,
   ExtensionStatus,
@@ -95,11 +90,15 @@ export default function App() {
     target: string;
     isWebsite: boolean;
   } | null>(null);
+  // Remember where the blocker interrupted us so dismissing it does not
+  // silently dump a dashboard/picker user back into the pill.
+  const blockerReturnModeRef = useRef<AppMode>("timer-pill");
   const [autostart, setAutostart] = useState<boolean>(true);
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [hideIslandGaming, setHideIslandGaming] = useState<boolean>(false);
   const [soundReminders, setSoundReminders] = useState<boolean>(true);
-  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(true);
+  // Telemetry is opt-in: new users stay off until they tick the onboarding box.
+  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(false);
   const [extensionConnected, setExtensionConnected] = useState<boolean>(false);
   const soundRemindersRef = useRef<boolean>(true);
   soundRemindersRef.current = soundReminders;
@@ -147,7 +146,7 @@ export default function App() {
         invoke<boolean>("get_close_to_tray"),
         invoke<boolean>("get_hide_island_gaming").catch(() => false),
         invoke<boolean>("get_sound_reminders").catch(() => true),
-        invoke<boolean>("get_telemetry_enabled").catch(() => true),
+        invoke<boolean>("get_telemetry_enabled").catch(() => false),
         invoke<ExtensionStatus>("get_extension_status").catch(() => ({
           connected: false,
           last_seen_secs: null,
@@ -167,11 +166,18 @@ export default function App() {
       setCloseToTray(trayEnabled);
       setHideIslandGaming(hideGamingEnabled);
       setSoundReminders(soundEnabled);
-      setTelemetryEnabled(telemetryVal);
-      setExtensionConnected(extStatus.connected);
+      // Explicit opt-in: until the user has completed onboarding (and ticked
+      // the consent box), keep telemetry off even if the backend default is on.
+      let effectiveTelemetry = telemetryVal;
       if (!onboarded) {
         setShowOnboarding(true);
+        if (telemetryVal) {
+          effectiveTelemetry = false;
+          invoke("set_telemetry_enabled", { enabled: false }).catch(() => {});
+        }
       }
+      setTelemetryEnabled(effectiveTelemetry);
+      setExtensionConnected(extStatus.connected);
       if (!gStatus.connected) {
         setGoogleError(null);
       }
@@ -228,7 +234,10 @@ export default function App() {
       if (transitioningRef.current) return;
 
       if (ev.payload.kind === "Active") {
-        if (modeRef.current === "intent-picker" || modeRef.current === "dashboard") {
+        // Only the picker auto-collapses into the pill. The dashboard must
+        // stay usable while a session is running (otherwise the 1s tick yanks
+        // the user back to the pill).
+        if (modeRef.current === "intent-picker") {
           transitionTo("timer-pill", "resize_window_pill");
         }
       } else if (ev.payload.kind === "Unassigned") {
@@ -267,6 +276,9 @@ export default function App() {
     const p6 = listen<{ target: string; is_website: boolean }>(
       "blocker-prompt",
       (ev) => {
+        const prev = modeRef.current;
+        blockerReturnModeRef.current =
+          prev === "dashboard" || prev === "intent-picker" ? prev : "timer-pill";
         setBlockerTarget({
           target: ev.payload.target,
           isWebsite: ev.payload.is_website,
@@ -277,14 +289,20 @@ export default function App() {
 
     const p7 = listen<{ category: string; minutes: number }>(
       "session-time-up",
-      (ev) => {
+      async (ev) => {
         if (soundRemindersRef.current) {
           playGentleChime();
         }
-        getCurrentWindow().show().catch(() => {});
-        hiddenForGamingRef.current = false;
         setTimeUpMinutes(ev.payload.minutes);
         setNudgeReason("time-up");
+
+        // Passive reminder: never force the window into the foreground, and
+        // never reveal a hidden Gaming island. If the pill is not visible we
+        // only chime (a notification plugin is a follow-up).
+        if (hiddenForGamingRef.current) return;
+        if (modeRef.current !== "timer-pill") return;
+        const visible = await getCurrentWindow().isVisible().catch(() => true);
+        if (!visible) return;
         transitionTo("nudge-card", "resize_window_nudge");
       }
     );
@@ -352,6 +370,7 @@ export default function App() {
 
   const handleStart = useCallback(
     async (category: string, label: string, targetMinutes: number) => {
+      saveLastIntent({ category, label, minutes: targetMinutes });
       await transitionTo("timer-pill", "resize_window_pill", async () => {
         await invoke("start_session", { category, label, targetMinutes });
         setPickerPrefill(null);
@@ -374,6 +393,15 @@ export default function App() {
     });
   }, [transitionTo]);
 
+  // Time-up default: keep the session alive. Ten more minutes is the least
+  // destructive action; ending the session is now the secondary choice.
+  const handleKeepGoing = useCallback(async () => {
+    await transitionTo("timer-pill", "resize_window_pill", async () => {
+      await invoke("extend_target", { minutes: 10 }).catch(() => {});
+      setNudgeReason(null);
+    });
+  }, [transitionTo]);
+
   const handleSwitchChilling = useCallback(async () => {
     await transitionTo("timer-pill", "resize_window_pill", async () => {
       setNudgeReason(null);
@@ -381,13 +409,74 @@ export default function App() {
     });
   }, [transitionTo]);
 
-  const handleSnooze = useCallback(async () => {
-    await transitionTo("timer-pill", "resize_window_pill", async () => {
+  const returnAfterBlocker = useCallback(async () => {
+    if (blockerReturnModeRef.current === "dashboard") {
+      await transitionTo("dashboard", "resize_window_dashboard", () =>
+        refreshDashboardData()
+      );
+    } else if (blockerReturnModeRef.current === "intent-picker") {
+      await transitionTo("intent-picker", "resize_window_intent");
+    } else {
+      await transitionTo("timer-pill", "resize_window_pill");
+    }
+  }, [refreshDashboardData, transitionTo]);
+
+  // Snooze is no longer fixed at 5 minutes. The nudge/blocker cards offer
+  // 15m / 30m / rest-of-session; the backend silences every prompt source.
+  const handleSnooze = useCallback(
+    async (minutes: number) => {
       setNudgeReason(null);
-      await invoke("snooze_minutes", { minutes: 5 }).catch(() => {});
-      await invoke("dismiss_nudge").catch(() => {});
-    });
-  }, [transitionTo]);
+      setBlockerTarget(null);
+      await invoke("snooze_minutes", { minutes }).catch(() => {});
+      await returnAfterBlocker();
+    },
+    [returnAfterBlocker]
+  );
+
+  // "Allow this app/site for the rest of the session" — implemented as a
+  // targeted snooze that expires when the current session should be over.
+  const sessionAllowMinutes = useCallback(() => {
+    if (sessionState?.kind === "Active" && sessionState.target_minutes > 0) {
+      const remaining = Math.ceil(
+        (sessionState.target_minutes * 60 - sessionState.elapsed_seconds) / 60
+      );
+      return Math.max(5, remaining + 1);
+    }
+    return 90;
+  }, [sessionState]);
+
+  const handleAllowForSession = useCallback(async () => {
+    await invoke("snooze_minutes", { minutes: sessionAllowMinutes() }).catch(
+      () => {}
+    );
+    setBlockerTarget(null);
+    setNudgeReason(null);
+    await returnAfterBlocker();
+  }, [returnAfterBlocker, sessionAllowMinutes]);
+
+  // "Never nudge/block this again": drop it from the distracting list and mark
+  // it neutral so screen time does not count it as a failure either.
+  const handleNeverNudge = useCallback(
+    async (target: string) => {
+      const name = target.trim();
+      if (name) {
+        await invoke<string[]>("remove_distracting_item", { name })
+          .then(setDistractingItems)
+          .catch(() => {});
+        await invoke<string[]>("add_neutral_item", { name })
+          .then(setNeutralItems)
+          .catch(() => {});
+        const usage = await invoke<TodayUsageReport>("get_today_usage").catch(
+          () => null
+        );
+        if (usage) setTodayUsage(usage);
+      }
+      setBlockerTarget(null);
+      setNudgeReason(null);
+      await returnAfterBlocker();
+    },
+    [returnAfterBlocker]
+  );
 
   const handleSwitchCategory = useCallback(async (category: string) => {
     await invoke("switch_category", { category }).catch(() => {});
@@ -407,6 +496,23 @@ export default function App() {
       refreshDashboardData();
     });
   }, [refreshDashboardData, transitionTo]);
+
+  // Esc never destroys anything: it just returns an overlay to the pill.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (modeRef.current === "blocker-card") {
+        e.preventDefault();
+        setBlockerTarget(null);
+        returnAfterBlocker();
+      } else if (modeRef.current === "nudge-card") {
+        e.preventDefault();
+        handleCollapse();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleCollapse, returnAfterBlocker]);
 
   // ── Dashboard handlers ────────────────────────────────────────────────────
 
@@ -625,23 +731,9 @@ export default function App() {
       await invoke("close_distracting_target", { target: t }).catch(() => {});
     }
     setBlockerTarget(null);
-    if (sessionState?.kind === "Active") {
-      await transitionTo("timer-pill", "resize_window_pill");
-    } else {
-      await getCurrentWindow().hide().catch(() => {});
-      setMode("timer-pill");
-      await invoke("resize_window_pill").catch(() => {});
-    }
-  }, [blockerTarget, sessionState, transitionTo]);
-
-  const handleSnoozeDistractingTarget = useCallback(async () => {
-    const t = blockerTarget?.target;
-    if (t) {
-      await invoke("snooze_distracting_target", { target: t }).catch(() => {});
-    }
-    setBlockerTarget(null);
-    await transitionTo("timer-pill", "resize_window_pill");
-  }, [blockerTarget, transitionTo]);
+    setNudgeReason(null);
+    await returnAfterBlocker();
+  }, [blockerTarget, returnAfterBlocker]);
 
   const handleChillFromBlocker = useCallback(async () => {
     const t = blockerTarget?.target;
@@ -670,6 +762,17 @@ export default function App() {
     await invoke("set_onboarding_completed", { completed: true }).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!showOnboarding) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      handleFinishOnboarding();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleFinishOnboarding, showOnboarding]);
+
   const handleReplayOnboarding = useCallback(() => {
     setOnboardingTab("overview");
     setShowOnboarding(true);
@@ -691,12 +794,12 @@ export default function App() {
         <>
           <Dashboard
             googleStatus={googleStatus}
-            upcomingItems={showOnboarding ? DEMO_UPCOMING_ITEMS : upcomingItems}
+            upcomingItems={upcomingItems}
             loadingGoogle={loadingGoogle}
             googleError={googleError}
-            goals={showOnboarding ? DEMO_GOALS : goals}
-            recentSessions={showOnboarding ? DEMO_RECENT_SESSIONS : recentSessions}
-            todayUsage={showOnboarding ? DEMO_TODAY_USAGE : todayUsage}
+            goals={goals}
+            recentSessions={recentSessions}
+            todayUsage={todayUsage}
             ignoredUpcoming={ignoredUpcoming}
             ignoredScreentime={ignoredScreentime}
             distractingItems={distractingItems}
@@ -735,6 +838,7 @@ export default function App() {
             onAddLocalTask={handleAddLocalTask}
             onOpenPicker={handleOpenPicker}
             onQuickStart={handleStart}
+            preferredMinutes={readLastIntent()?.minutes ?? 25}
           />
           {showOnboarding && (
             <OnboardingTour
@@ -799,15 +903,11 @@ export default function App() {
             sessionState?.kind === "Active" ? sessionState.intent_category : ""
           }
           timeUpMinutes={timeUpMinutes}
-          onBackToWork={
-            nudgeReason === "time-up" ? handleEndSession : handleBackToWork
-          }
+          onBackToWork={handleBackToWork}
+          onKeepGoing={handleKeepGoing}
+          onEndSession={handleEndSession}
           onSwitchChilling={handleSwitchChilling}
           onSnooze={handleSnooze}
-          onExtendTenMinutes={() => {
-            handleExtendTarget(10);
-            handleCollapse();
-          }}
           onClose={handleCollapse}
         />
       )}
@@ -820,7 +920,9 @@ export default function App() {
             upcomingItems[0]?.title || goals.find((g) => g.is_active)?.title
           }
           onCloseTarget={handleCloseDistractingTarget}
-          onRemindLater={handleSnoozeDistractingTarget}
+          onSnooze={handleSnooze}
+          onAllowForSession={handleAllowForSession}
+          onNeverNudge={() => handleNeverNudge(blockerTarget.target)}
           onChillMode={handleChillFromBlocker}
         />
       )}

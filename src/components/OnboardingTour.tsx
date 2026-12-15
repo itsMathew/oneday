@@ -1,137 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import logoUrl from "../../Logo SVG.svg";
 
 const PRIVACY_URL = "https://YOUR_SITE_DOMAIN/privacy";
 const TERMS_URL = "https://YOUR_SITE_DOMAIN/terms";
-import type {
-  LongTermGoal,
-  SessionSummary,
-  TodayUsageReport,
-  UpcomingItem,
-} from "../types";
 import { ArrowRightIcon, FocusIcon, GlobeIcon, XIcon } from "./Icons";
-
-export const DEMO_TODAY_USAGE: TodayUsageReport = {
-  date: "demo",
-  device_id: "demo",
-  total_tracked_secs: 8820,
-  productive_secs: 4920,
-  non_productive_secs: 3900,
-  apps: [
-    {
-      exe_name: "code.exe",
-      display_name: "Visual Studio Code",
-      total_secs: 3480,
-      productive_secs: 3480,
-      leisure_secs: 0,
-      distracted_secs: 0,
-      top_category: "Building",
-      is_productive_override: true,
-    },
-    {
-      exe_name: "youtube.com",
-      display_name: "youtube.com",
-      total_secs: 1920,
-      productive_secs: 0,
-      leisure_secs: 1920,
-      distracted_secs: 0,
-      top_category: "Unassigned",
-      is_productive_override: null,
-    },
-    {
-      exe_name: "github.com",
-      display_name: "github.com",
-      total_secs: 1440,
-      productive_secs: 1440,
-      leisure_secs: 0,
-      distracted_secs: 0,
-      top_category: "Building",
-      is_productive_override: true,
-    },
-    {
-      exe_name: "instagram.com",
-      display_name: "instagram.com",
-      total_secs: 1080,
-      productive_secs: 0,
-      leisure_secs: 0,
-      distracted_secs: 1080,
-      top_category: "Distracted",
-      is_productive_override: null,
-    },
-    {
-      exe_name: "steam.exe",
-      display_name: "Steam",
-      total_secs: 900,
-      productive_secs: 0,
-      leisure_secs: 900,
-      distracted_secs: 0,
-      top_category: "Gaming",
-      is_productive_override: null,
-    },
-  ],
-};
-
-export const DEMO_UPCOMING_ITEMS: UpcomingItem[] = [
-  {
-    id: "demo-1",
-    source: "local",
-    title: "Finish API rate-limiter",
-    when_label: "Local task",
-    notes: "",
-    suggested_category: "Building",
-  },
-  {
-    id: "demo-2",
-    source: "task",
-    title: "Review PR #42 — Auth flow",
-    when_label: "Today, 4:00 PM",
-    notes: "",
-    suggested_category: "Building",
-  },
-  {
-    id: "demo-3",
-    source: "calendar",
-    title: "System Design Study",
-    when_label: "Tomorrow, 11:00 AM",
-    notes: "",
-    suggested_category: "Learning",
-  },
-];
-
-export const DEMO_RECENT_SESSIONS: SessionSummary[] = [
-  {
-    id: 1,
-    category: "Building",
-    label: "OneDay setup",
-    target_secs: 2700,
-    actual_secs: 2700,
-    started_at: "",
-    ended_at: "",
-  },
-  {
-    id: 2,
-    category: "Learning",
-    label: "Rust async streams",
-    target_secs: 1800,
-    actual_secs: 1800,
-    started_at: "",
-    ended_at: "",
-  },
-];
-
-export const DEMO_GOALS: LongTermGoal[] = [
-  {
-    id: 1,
-    title: "LeetCode Practice",
-    description: "Solve 1 problem whenever tempted to game",
-    target_category: "Building",
-    deter_categories: ["Gaming", "Chilling"],
-    default_minutes: 25,
-    is_active: true,
-    created_at: "",
-  },
-];
 
 interface TourStep {
   id: string;
@@ -142,51 +15,45 @@ interface TourStep {
   tip?: string;
 }
 
-const TOUR_STEPS: TourStep[] = [
+const BASE_TOUR_STEPS: TourStep[] = [
   {
-    id: "screentime",
-    targetSelector: '[data-tour="usage-card"]',
+    id: "start-focus",
+    targetSelector: '[data-tour="start-focus-btn"]',
     tab: "overview",
-    title: "Screen Time",
-    body: "Every app and website you use is tracked locally. Hover any row to mark it Productive, flag it to prompt when opened, or hide it.",
-    tip: "The insight box surfaces fragmentation or alerts you when a flagged distraction crosses 15 minutes.",
+    title: "One thing at a time",
+    body: "Pick an activity and a duration, then OneDay docks into a small floating pill. Click the pill any time to pause, add time, or end.",
+    tip: "Start with 25 minutes. You can always add ten more when the chime goes off.",
   },
   {
     id: "tasks",
     targetSelector: '[data-tour="tasks-card"]',
     tab: "overview",
-    title: "Tasks & Quick Start",
-    body: "Add tasks right here, connect Google Tasks & Calendar, or use the Quick Start bar to launch a session in one click.",
+    title: "Tasks without the tab hopping",
+    body: "Add a task here or connect Google Tasks & Calendar. Press Start on any item to jump straight into a session with the right activity.",
   },
   {
-    id: "sessions",
-    targetSelector: '[data-tour="sessions-page"]',
-    tab: "sessions",
-    title: "History & Past Screen Time",
-    body: "Browse any past day's Screen Time breakdown alongside your completed focus sessions and 7-day trend.",
+    id: "screentime",
+    targetSelector: '[data-tour="usage-card"]',
+    tab: "overview",
+    title: "Your day stays on your device",
+    body: "Every app is tracked locally. Hover a row to mark it productive, add it to the distracting list, or hide it from your report.",
   },
   {
     id: "goals",
     targetSelector: '[data-tour="goals-page"]',
     tab: "goals",
-    title: "Long-Term Goals & Smart Blocker",
-    body: "Set goals like LeetCode Practice to deter Gaming or Chilling in the Intent Picker. OneDay also watches for distracting apps & sites (like instagram.com or steam.exe) and prompts you to close them or snooze for 5m.",
-  },
-  {
-    id: "extension",
-    targetSelector: null,
-    tab: "overview",
-    title: "Track Websites with the Browser Extension",
-    body: "To see specific websites (like youtube.com or github.com) instead of just your browser, and to close distracting tabs in one click, install the OneDay browser extension.",
-  },
-  {
-    id: "start-focus",
-    targetSelector: '[data-tour="start-focus-btn"]',
-    tab: "overview",
-    title: "Start Your First Focus Session",
-    body: "Whenever you're ready, click Start Focus to pick an activity, choose a duration, and dock OneDay into its minimal floating timer pill.",
+    title: "Goals that gently push back",
+    body: "Attach a long-term goal to Gaming or Chilling and the picker will offer your goal instead. The blocker only uses the list you control, and only while a focus session is running.",
   },
 ];
+
+const EXTENSION_STEP: TourStep = {
+  id: "extension",
+  targetSelector: null,
+  tab: "overview",
+  title: "See websites, not just browsers",
+  body: "The optional browser extension adds per-site minutes and lets OneDay close distracting tabs for you. Without it, desktop apps are still tracked.",
+};
 
 interface Props {
   hasWebsitesTracked: boolean;
@@ -208,13 +75,22 @@ export function OnboardingTour({
   const [stepIdx, setStepIdx] = useState(0);
   const [spotRect, setSpotRect] = useState<DOMRect | null>(null);
 
+  // Only ask people to install the extension when it is actually missing.
+  const tourSteps = useMemo(() => {
+    if (hasWebsitesTracked) return BASE_TOUR_STEPS;
+    const steps = [...BASE_TOUR_STEPS];
+    steps.splice(3, 0, EXTENSION_STEP);
+    return steps;
+  }, [hasWebsitesTracked]);
+
   const openExternal = (e: React.MouseEvent, url: string) => {
     e.preventDefault();
     e.stopPropagation();
     void invoke("open_external_url", { url });
   };
 
-  const step = TOUR_STEPS[stepIdx];
+  const currentIdx = Math.min(stepIdx, tourSteps.length - 1);
+  const step = tourSteps[currentIdx];
 
   useEffect(() => {
     if (!started) return;
@@ -234,7 +110,7 @@ export function OnboardingTour({
     return () => clearTimeout(timer);
   }, [started, stepIdx, step.tab, step.targetSelector, onStepTabChange]);
 
-  const isLast = stepIdx === TOUR_STEPS.length - 1;
+  const isLast = currentIdx === tourSteps.length - 1;
 
   if (!started) {
     return (
@@ -279,7 +155,8 @@ export function OnboardingTour({
                 onChange={(e) => onToggleTelemetry(e.target.checked)}
               />
               <span>
-                Send anonymous usage telemetry
+                Send anonymous usage telemetry{" "}
+                <span className="onboarding-consent-optional">(optional)</span>
                 <span className="onboarding-consent-hint">
                   App version &amp; basic feature events only—never window titles or URLs
                 </span>
@@ -360,7 +237,7 @@ export function OnboardingTour({
           <div className="onboarding-step-pill">
             <FocusIcon size={13} />
             <span>
-              Step {stepIdx + 1} of {TOUR_STEPS.length}
+              Step {currentIdx + 1} of {tourSteps.length}
             </span>
           </div>
           <button
@@ -380,46 +257,37 @@ export function OnboardingTour({
 
         {step.id === "extension" && (
           <div className="onboarding-ext-box">
-            {hasWebsitesTracked ? (
-              <div className="ext-status ok">
-                <GlobeIcon size={14} />
-                <span>Website tracking is already active!</span>
-              </div>
-            ) : (
-              <>
-                <div className="ext-status">
-                  <GlobeIcon size={14} />
-                  <span>Extension not detected yet — load the <code>extension/</code> folder:</span>
-                </div>
-                <ul className="ext-steps">
-                  <li>
-                    <strong>Chrome / Brave / Edge:</strong>{" "}
-                    <code>chrome://extensions</code> → Developer mode →{" "}
-                    <strong>Load unpacked</strong>
-                  </li>
-                  <li>
-                    <strong>Firefox / Zen:</strong>{" "}
-                    <code>about:debugging</code> → This Firefox →{" "}
-                    <strong>Load Temporary Add-on</strong> (<code>manifest.json</code>)
-                  </li>
-                </ul>
-              </>
-            )}
+            <div className="ext-status">
+              <GlobeIcon size={14} />
+              <span>Extension not detected yet — load the <code>extension/</code> folder:</span>
+            </div>
+            <ul className="ext-steps">
+              <li>
+                <strong>Chrome / Brave / Edge:</strong>{" "}
+                <code>chrome://extensions</code> → Developer mode →{" "}
+                <strong>Load unpacked</strong>
+              </li>
+              <li>
+                <strong>Firefox / Zen:</strong>{" "}
+                <code>about:debugging</code> → This Firefox →{" "}
+                <strong>Load Temporary Add-on</strong> (<code>manifest.json</code>)
+              </li>
+            </ul>
           </div>
         )}
 
         <div className="onboarding-footer">
           <div className="onboarding-dots">
-            {TOUR_STEPS.map((s, i) => (
+            {tourSteps.map((s, i) => (
               <span
                 key={s.id}
-                className={`onboarding-dot${i === stepIdx ? " active" : ""}`}
+                className={`onboarding-dot${i === currentIdx ? " active" : ""}`}
               />
             ))}
           </div>
 
           <div className="onboarding-actions">
-            {stepIdx > 0 && (
+            {currentIdx > 0 && (
               <button
                 type="button"
                 className="dash-secondary-btn small"

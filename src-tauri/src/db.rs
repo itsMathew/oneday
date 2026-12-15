@@ -14,6 +14,9 @@ pub type DbHandle = Arc<Mutex<Connection>>;
 
 /// Open (or create) the SQLite database in the app data directory.
 pub fn open_db(app_data_dir: PathBuf) -> Result<DbHandle> {
+    // MSIX only: copy the pre-packaged DB into the package data dir on first run.
+    crate::msix::migrate_legacy_data(&app_data_dir)?;
+
     std::fs::create_dir_all(&app_data_dir)
         .context("Failed to create app data directory")?;
 

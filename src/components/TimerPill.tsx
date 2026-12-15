@@ -89,6 +89,19 @@ export function TimerPill({
   const [isHovered, setIsHovered] = useState(false);
   const [addedFeedback, setAddedFeedback] = useState(false);
   const leaveTimerRef = useRef<number | null>(null);
+  const collapseRegionTimerRef = useRef<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const clearHoverTimers = () => {
+    if (leaveTimerRef.current !== null) {
+      clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    if (collapseRegionTimerRef.current !== null) {
+      clearTimeout(collapseRegionTimerRef.current);
+      collapseRegionTimerRef.current = null;
+    }
+  };
 
   const isPaused = Boolean(state.is_paused);
   const currentCategory = state.intent_category;
@@ -105,28 +118,36 @@ export function TimerPill({
   const progress = target > 0 ? Math.min(elapsed / target, 1) : 0;
   const strokeOffset = 87.96 * (1 - progress);
 
-  const handleMouseEnter = () => {
-    if (leaveTimerRef.current) {
-      clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
+  const expandPill = () => {
+    // Cancel any pending leave/region-collapse timers so a quick re-enter
+    // can't clip the window back to the collapsed region mid-hover.
+    clearHoverTimers();
     // Expand hit-test region immediately (0ms, no OS window move/resize, zero blink)
     invoke("set_pill_region_expanded").catch(() => {});
     setIsHovered(true);
   };
 
-  const handleMouseLeave = () => {
-    if (leaveTimerRef.current) {
-      clearTimeout(leaveTimerRef.current);
-    }
+  const scheduleCollapse = () => {
+    clearHoverTimers();
     leaveTimerRef.current = window.setTimeout(() => {
+      leaveTimerRef.current = null;
+      // Keyboard focus keeps the pill open even if the mouse leaves, but a
+      // mouse click that leaves focus on a button should still collapse.
+      const focused = document.activeElement;
+      const keyboardFocus =
+        focused instanceof HTMLElement && focused.matches(":focus-visible");
+      if (keyboardFocus && containerRef.current?.contains(focused)) return;
       setIsHovered(false);
       // Wait for CSS morph contraction animation (260ms) before clipping hit-test region
-      window.setTimeout(() => {
+      collapseRegionTimerRef.current = window.setTimeout(() => {
+        collapseRegionTimerRef.current = null;
         invoke("set_pill_region_collapsed").catch(() => {});
       }, 260);
     }, 180);
   };
+
+  const handleMouseEnter = () => expandPill();
+  const handleMouseLeave = () => scheduleCollapse();
 
   const handleAddFiveMinutes = () => {
     onExtendTarget(5);
@@ -144,7 +165,7 @@ export function TimerPill({
       }, 250);
     });
     return () => {
-      if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+      clearHoverTimers();
       if (saveTimer) clearTimeout(saveTimer);
       unlistenPromise.then((u) => u());
     };
@@ -181,9 +202,40 @@ export function TimerPill({
 
   return (
     <div
+      ref={containerRef}
       className={`pill-morph-container ${isHovered ? "expanded" : "collapsed"}`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onPointerDown={() => {
+        if (!isHovered) expandPill();
+      }}
+      onFocus={expandPill}
+      onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        scheduleCollapse();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && isHovered) {
+          e.stopPropagation();
+          e.preventDefault();
+          setIsHovered(false);
+          containerRef.current?.blur();
+          invoke("set_pill_region_collapsed").catch(() => {});
+        } else if (
+          (e.key === "Enter" || e.key === " ") &&
+          e.target === e.currentTarget
+        ) {
+          e.preventDefault();
+          expandPill();
+        }
+      }}
+      tabIndex={0}
+      role="group"
+      aria-label={
+        isIdle
+          ? "Focus timer. Press Enter to show quick actions."
+          : `${currentCategory} focus timer, ${formatTime(elapsed)}. Press Enter to show controls.`
+      }
     >
       {/* ── Top Header Row (Always rendered, morphs smoothly; drag to move) ── */}
       <div

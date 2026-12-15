@@ -5,6 +5,7 @@ mod autostart;
 mod browser_listener;
 mod db;
 mod google;
+mod msix;
 mod state_machine;
 mod telemetry;
 mod win32_watcher;
@@ -1046,6 +1047,15 @@ async fn resize_window_blocker(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Second launch (Start menu / shortcut) focuses the running instance.
+        // Must be the first plugin registered.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .setup(|app| {
             let app_handle = app.handle().clone();
 

@@ -65,9 +65,14 @@
   box-sizing: border-box;
 }
 
-*:focus,
-*:focus-visible {
+*:focus {
   outline: none;
+}
+
+/* Keep a visible ring for keyboard users without affecting mouse clicks. */
+*:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 html, body, #root {
@@ -179,6 +184,44 @@ html, body, #root {
   font-size: 12px;
   font-weight: 400;
   margin-top: 1px;
+}
+
+/* One-click repeat of the last session: removes the most common picker friction. */
+.picker-repeat-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.picker-repeat-btn:hover {
+  background: var(--surface-subtle);
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+}
+
+.picker-repeat-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-repeat-dur {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .picker-section-label {
@@ -758,6 +801,13 @@ html, body, #root {
   flex-shrink: 0;
 }
 
+.nudge-btn span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nudge-btn.primary {
   background: #221E19;
   color: #FAF7F2;
@@ -792,6 +842,96 @@ html, body, #root {
   border-color: var(--border-strong);
   color: var(--text-primary);
   transform: translateX(1px);
+}
+
+/* Compact secondary action rows keep the card inside the 220–235 px window. */
+.nudge-inline-row {
+  display: flex;
+  gap: 6px;
+}
+
+.nudge-inline-row .nudge-btn {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.nudge-snooze-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+}
+
+.nudge-snooze-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.nudge-chip {
+  padding: 3px 8px;
+  border-radius: var(--radius-badge);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.nudge-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.nudge-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.nudge-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.nudge-link-btn:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nudge-header-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.nudge-title code {
+  padding: 1px 4px;
+  border-radius: var(--radius-badge);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", monospace;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 
@@ -956,9 +1096,89 @@ html, body, #root {
   flex: 1;
   display: grid;
   grid-template-columns: 1.5fr 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
   padding: 16px 24px 20px;
   overflow: hidden;
+}
+
+/* Intention leads the page; screen-time stats support it instead of replacing it. */
+.dash-intention-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm);
+  flex-shrink: 0;
+}
+
+.intention-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.intention-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.intention-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.intention-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.intention-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.intention-stat.warn {
+  color: var(--cat-chilling-color);
+}
+
+.intention-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid #161411;
+  background: #221E19;
+  color: #FAF7F2;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.intention-start:hover {
+  background: #363028;
 }
 
 .dash-col {
@@ -1084,6 +1304,9 @@ html, body, #root {
 }
 
 .dash-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   background: #FEF2F2;
   border: 1px solid #FECACA;
   color: #991B1B;
@@ -1091,6 +1314,28 @@ html, body, #root {
   padding: 7px 10px;
   border-radius: var(--radius-control);
   margin-bottom: 10px;
+}
+
+.dash-error span {
+  flex: 1;
+  min-width: 0;
+}
+
+.dash-error-retry {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-badge);
+  border: 1px solid #FECACA;
+  background: #FFFFFF;
+  color: #991B1B;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dash-error-retry:hover {
+  background: #FEE2E2;
 }
 
 .google-setup-box {
@@ -1711,7 +1956,8 @@ html, body, #root {
   transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
-.usage-bar-row:hover .usage-icon-btn {
+.usage-bar-row:hover .usage-icon-btn,
+.usage-bar-row:focus-within .usage-icon-btn {
   opacity: 1;
 }
 
@@ -2124,6 +2370,11 @@ html, body, #root {
   margin-top: 2px;
 }
 
+.onboarding-consent-optional {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .onboarding-start-btn {
   width: 100%;
   height: 38px;
@@ -2448,21 +2699,21 @@ html, body, #root {
   padding: 6px 8px;
   margin-top: 2px;
   border: 1px dashed var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .other-apps-toggle:hover {
-  background: var(--wheat-150);
-  color: var(--ink);
+  background: var(--wheat-100);
+  color: var(--text-primary);
 }
 
 .task-logged-meta {
-  color: var(--ink-muted);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -2947,4 +3198,16 @@ html, body, #root {
 .trend-day-total {
   font-size: 10px;
   color: var(--text-muted);
+}
+
+/* -- Reduced Motion (Windows "Animation effects" off) ----------------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

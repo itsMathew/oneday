@@ -19,6 +19,7 @@ import {
   CheckSquareIcon,
   ClockIcon,
   ClockOffIcon,
+  FocusIcon,
   GlobeIcon,
   GripVerticalIcon,
   MinimizeIcon,
@@ -84,6 +85,8 @@ interface Props {
   onAddLocalTask: (title: string, category: string) => Promise<void>;
   onOpenPicker: (prefill?: { category: string; label: string }) => void;
   onQuickStart: (category: string, label: string, minutes: number) => void;
+  /** Last duration the person chose, so one-click starts feel predictable. */
+  preferredMinutes?: number;
 }
 
 function formatDuration(secs: number): string {
@@ -133,7 +136,7 @@ export function Dashboard({
   closeToTray,
   hideIslandGaming = false,
   soundReminders = true,
-  telemetryEnabled = true,
+  telemetryEnabled = false,
   extensionConnected = false,
   forcedTab,
   onReplayOnboarding,
@@ -163,6 +166,7 @@ export function Dashboard({
   onAddLocalTask,
   onOpenPicker,
   onQuickStart,
+  preferredMinutes = 25,
 }: Props) {
   const [activeTabState, setActiveTabState] = useState<
     "overview" | "sessions" | "goals" | "settings"
@@ -184,7 +188,7 @@ export function Dashboard({
   const [newNeutralName, setNewNeutralName] = useState("");
   const [showOtherApps, setShowOtherApps] = useState(false);
   const [quickCat, setQuickCat] = useState<"Building" | "Learning" | "Gaming" | "Chilling">("Building");
-  const [quickMins, setQuickMins] = useState<number>(25);
+  const [quickMins, setQuickMins] = useState<number>(preferredMinutes);
   const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
   const [editingSessionLabel, setEditingSessionLabel] = useState("");
   const [selectedHistoryDate, setSelectedHistoryDate] = useState<string>(toLocalDateStr());
@@ -311,6 +315,17 @@ export function Dashboard({
 
   const win = getCurrentWindow();
 
+  const todayKey = toLocalDateStr();
+  const focusTodaySecs = recentSessions.reduce((sum, s) => {
+    const d = new Date(s.started_at);
+    return !Number.isNaN(d.getTime()) && toLocalDateStr(d) === todayKey
+      ? sum + (s.actual_secs || 0)
+      : sum;
+  }, 0);
+  const activeGoal = goals.find((g) => g.is_active);
+  const intentionTitle = upcomingItems[0]?.title || activeGoal?.title || "";
+  const distractionSecs = todayUsage?.distracting_secs ?? 0;
+
   return (
     <div className="dashboard">
       {/* ── Top Titlebar ── */}
@@ -326,9 +341,11 @@ export function Dashboard({
           </div>
         </div>
 
-        <nav className="dash-nav">
+        <nav className="dash-nav" role="tablist" aria-label="Dashboard sections">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "overview"}
             className={`dash-nav-btn${activeTab === "overview" ? " active" : ""}`}
             onClick={() => setActiveTab("overview")}
           >
@@ -336,6 +353,8 @@ export function Dashboard({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "sessions"}
             data-tour="sessions-tab"
             className={`dash-nav-btn${activeTab === "sessions" ? " active" : ""}`}
             onClick={() => setActiveTab("sessions")}
@@ -344,6 +363,8 @@ export function Dashboard({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "goals"}
             className={`dash-nav-btn${activeTab === "goals" ? " active" : ""}`}
             onClick={() => setActiveTab("goals")}
           >
@@ -351,6 +372,8 @@ export function Dashboard({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "settings"}
             className={`dash-nav-btn${activeTab === "settings" ? " active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
@@ -374,6 +397,7 @@ export function Dashboard({
               type="button"
               className="win-btn"
               title="Minimize"
+              aria-label="Minimize window"
               onClick={() => win.minimize().catch(() => {})}
             >
               <MinimizeIcon size={13} />
@@ -382,6 +406,7 @@ export function Dashboard({
               type="button"
               className="win-btn close"
               title="Close"
+              aria-label="Close window"
               onClick={() => win.close().catch(() => {})}
             >
               <XIcon size={13} />
@@ -393,6 +418,42 @@ export function Dashboard({
       {/* ── Page Content ── */}
       {activeTab === "overview" ? (
         <div className="dash-grid">
+          {/* ── Today strip: intention first, stats second ── */}
+          <div className="dash-intention-strip">
+            <div className="intention-main">
+              <span className="intention-label">Today's intention</span>
+              <span className="intention-title">
+                {intentionTitle || "Nothing picked yet"}
+              </span>
+            </div>
+            <div className="intention-stats">
+              <span
+                className="intention-stat"
+                title="Focus sessions completed today"
+              >
+                <FocusIcon size={13} />
+                {formatDuration(focusTodaySecs)} focused
+              </span>
+              {distractionSecs > 0 && (
+                <span
+                  className={`intention-stat${distractionSecs >= 900 ? " warn" : ""}`}
+                  title="Time on apps and sites you marked distracting"
+                >
+                  <ShieldAlertIcon size={13} />
+                  {formatDuration(distractionSecs)} off-track
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="intention-start"
+              onClick={() => onOpenPicker()}
+            >
+              <PlayIcon size={11} />
+              <span>{intentionTitle ? "Start" : "Pick a focus"}</span>
+            </button>
+          </div>
+
           {/* ── Right Column: Tasks ── */}
           <section className="dash-col dash-col-tasks">
             <div className="dash-card dash-card-grow" data-tour="tasks-card">
@@ -455,7 +516,18 @@ export function Dashboard({
               </div>
             )}
 
-            {googleError && <div className="dash-error">{googleError}</div>}
+            {googleError && (
+              <div className="dash-error">
+                <span>{googleError}</span>
+                <button
+                  type="button"
+                  className="dash-error-retry"
+                  onClick={() => onRefreshUpcoming()}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
 
             {googleStatus.is_dev && showBackendConfig && (
               <div className="google-setup-box" style={{ marginBottom: 10 }}>
@@ -519,6 +591,9 @@ export function Dashboard({
               <div className="quick-dur-row">
                 <div className="quick-durs">
                   {[
+                    ...(preferredMinutes > 0 && ![25, 45].includes(preferredMinutes)
+                      ? [{ label: `${preferredMinutes}m`, mins: preferredMinutes }]
+                      : []),
                     { label: "25m", mins: 25 },
                     { label: "45m", mins: 45 },
                     { label: "Open", mins: 0 },
@@ -616,7 +691,7 @@ export function Dashboard({
                         <button
                           type="button"
                           className="pick-item-btn"
-                          title="Start 25m focus session on this task"
+                          title="Start a focus session on this task"
                           onClick={() =>
                             onQuickStart(item.suggested_category, item.title, 25)
                           }
@@ -734,7 +809,7 @@ export function Dashboard({
                                   ? onQuickStart(
                                       pendingTask.suggested_category,
                                       pendingTask.title,
-                                      25
+                                      preferredMinutes
                                     )
                                   : activeGoal &&
                                     onQuickStart(

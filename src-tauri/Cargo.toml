@@ -17,6 +17,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [
     "tray-icon",
 ] }
+# Focus the existing window when the app is launched a second time (MSIX + NSIS)
+tauri-plugin-single-instance = "2"
 
 # ── Async runtime ─────────────────────────────────────────────────────────────
 tokio = { version = "1", features = ["full"] }
@@ -86,5 +88,9 @@ windows = { version = "0.58", features = [
 
     # K32GetModuleFileNameExW (fallback)
     "Win32_System_ProcessStatus",
+
+    # MSIX package identity (Package::Current) and startup task
+    "ApplicationModel",
+    "Foundation",
 ] }
 

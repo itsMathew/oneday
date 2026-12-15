@@ -39,6 +39,13 @@ fn resolve_autostart_exe() -> Result<PathBuf> {
 
 #[cfg(target_os = "windows")]
 pub fn is_autostart_enabled() -> bool {
+    // MSIX: the supported mechanism is a package startup task, not HKCU Run.
+    if crate::msix::is_packaged() {
+        if let Some(enabled) = crate::msix::is_startup_task_enabled() {
+            return enabled;
+        }
+    }
+
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
@@ -73,6 +80,13 @@ pub fn is_autostart_enabled() -> bool {
 
 #[cfg(target_os = "windows")]
 pub fn set_autostart_enabled(enabled: bool) -> Result<()> {
+    // MSIX: use StartupTask (declared in Package.appxmanifest). The registry
+    // Run key is not a reliable launch path for packaged apps.
+    if crate::msix::is_packaged() {
+        crate::msix::set_startup_task_enabled(enabled)?;
+        return Ok(());
+    }
+
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,

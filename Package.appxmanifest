@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSIX package manifest for the Microsoft Store build of OneDay.
+
+  Placeholders that MUST be replaced with the values from Partner Center
+  after reserving the app name (Product identity):
+    - Identity Name    (Partner Center -> Product identity)
+    - Publisher        (Partner Center -> Product identity; usually CN=<GUID>)
+    - PublisherDisplayName
+
+  The Store re-signs this package during certification, so no code-signing
+  certificate needs to be purchased. For local testing use `winapp cert
+  generate` (self-signed) - see scripts/build-msix.ps1.
+
+  Assets below were generated with `winapp manifest generate` from
+  src-tauri/icons/icon.png (MedTile = 150x150, AppList = 44x44, WideTile =
+  310x150, StoreLogo = 50x50, plus scale/targetsize variants).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 uap10 rescap">
+
+  <Identity
+    Name="itsmathew.OneDayDesktop"
+    Publisher="CN=F27ACB51-0BFC-4972-8F9F-B469F4245E50"
+    Version="0.1.0.0" />
+
+  <Properties>
+    <DisplayName>OneDay Desktop</DisplayName>
+    <PublisherDisplayName>itsmathew</PublisherDisplayName>
+    <Description>Focus timer and local screen-time tracker</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:PackageIntegrity>
+      <uap10:Content Enforcement="on"/>
+    </uap10:PackageIntegrity>
+  </Properties>
+
+  <Dependencies>
+    <!-- WebView2 (Evergreen) ships with Windows 11; WebView2 is required. -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26200.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="oneDay"
+      Executable="oneday.exe"
+      EntryPoint="Windows.FullTrustApplication"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="packagedClassicApp">
+      <uap:VisualElements
+        DisplayName="OneDay"
+        Description="Focus timer and local screen-time tracker"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\MedTile.png"
+        Square44x44Logo="Assets\AppList.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\WideTile.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Package-aware autostart (Windows.ApplicationModel.StartupTask). -->
+        <uap5:Extension Category="windows.startupTask" Executable="oneday.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="OneDay" Enabled="true" DisplayName="OneDay" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

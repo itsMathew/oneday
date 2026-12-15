@@ -15,8 +15,15 @@ src-tauri/gen/
 **/*.rs.bk
 *.exe
 *.msi
+*.msix
+*.msixbundle
 *.dll
 *.pdb
+
+# MSIX packaging (staging + local dev signing)
+build/
+*.pfx
+*.cer
 
 # Environment & Secrets (keep examples)
 .env
@@ -48,3 +55,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Development certificate
+devcert.pfx

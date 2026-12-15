@@ -76,33 +76,25 @@ pub struct CategoryRule {
 }
 
 fn category_rules() -> Vec<CategoryRule> {
-    fn exes(list: &[&str]) -> Option<HashSet<String>> {
-        Some(list.iter().map(|s| s.to_lowercase()).collect())
-    }
-
+    // Neutral-by-default: focus categories no longer restrict you to a short
+    // executable allow-list. Figma, Notion, Slack, Word, Zoom, Excel, … are all
+    // valid work tools, so they must not trigger a distraction nudge just
+    // because they are not on a hard-coded list.
+    //
+    // Prompts now come only from the user-editable `distracting_set` (seeded
+    // with obvious leisure defaults in db.rs) and are overridden by
+    // `exempt_set`. `allowed_exes: None` keeps the legacy grace-nudge code path
+    // available for a future opt-in "strict mode", but no category enables it.
     vec![
         CategoryRule {
             name: "Building".into(),
-            allowed_exes: exes(&[
-                "code.exe",
-                "windowsterminal.exe",
-                "zen.exe",
-                "firefox.exe",
-                "chrome.exe",
-                "clion64.exe",
-            ]),
+            allowed_exes: None,
             grace_seconds: 45,
             gaming_pings: false,
         },
         CategoryRule {
             name: "Learning".into(),
-            allowed_exes: exes(&[
-                "zen.exe",
-                "firefox.exe",
-                "chrome.exe",
-                "obsidian.exe",
-                "sumatrapdf.exe",
-            ]),
+            allowed_exes: None,
             grace_seconds: 45,
             gaming_pings: false,
         },
@@ -386,14 +378,16 @@ async fn handle_tick(
             }
         }
 
-        // Always-on distracting app/website blocker check (except when explicitly Gaming/Chilling or AFK)
+        // Distracting app/website prompts are session-scoped: they only run
+        // while a Building/Learning session is active. Popping a blocker card
+        // while the user is simply browsing with no session is punitive and
+        // was one of the main "this app is nagging me" complaints.
         let allow_blocker = !s.is_user_afk
             && match &s.state {
                 SessionState::Active { intent_category, .. } => {
                     !matches!(intent_category.as_str(), "Gaming" | "Chilling")
                 }
-                SessionState::AFK => false,
-                _ => true,
+                _ => false,
             };
 
         let mut blocker_prompt: Option<(String, bool)> = None;
@@ -956,19 +950,38 @@ async fn handle_command(
         EngineCommand::SnoozeMinutes(minutes) => {
             {
                 let mut s = inner.lock().unwrap();
+                let minutes = minutes.max(1);
+                let until = Instant::now() + Duration::from_secs(minutes as u64 * 60);
                 s.snooze_seconds = minutes * 60;
                 s.grace_countdown = None;
-                // Keep current Active state (or restore if Distracted)
+                // Snoozing silences *all* prompt sources for this window, not
+                // just the category grace timer. "Remind me later" and "allow
+                // for the rest of the session" both route through here.
+                if let Some(app) = s.offending_app.as_ref().map(|a| a.to_lowercase()) {
+                    s.blocker_snoozed_until.insert(app, until);
+                }
+                if let Some(target) = s.active_blocker_target.clone() {
+                    s.blocker_snoozed_until.insert(target, until);
+                }
+                s.blocker_candidate = None;
+                s.active_blocker_target = None;
+
+                // Restore the real session if we were in the Distracted state
+                // (the old code hard-coded Building with a 0m target).
                 if let SessionState::Distracted { .. } = s.state.clone() {
+                    let cat = s.category.clone();
+                    let lbl = s.label.clone();
+                    let tgt = s.target_minutes;
                     let elapsed = s.elapsed_seconds;
                     let paused = s.is_paused;
                     s.state = SessionState::Active {
-                        intent_category: "Building".into(), // best-effort
-                        task_label: String::new(),
-                        target_minutes: 0,
+                        intent_category: cat,
+                        task_label: lbl,
+                        target_minutes: tgt,
                         elapsed_seconds: elapsed,
                         is_paused: paused,
                     };
+                    s.offending_app = None;
                 }
             }
             emit_state_update(inner, app);

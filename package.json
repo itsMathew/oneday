@@ -7,7 +7,12 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:build:store": "tauri build --no-bundle --config src-tauri/tauri.microsoftstore.conf.json",
+    "pack:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1",
+    "install:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-msix.ps1",
+    "smoke:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-msix.ps1",
+    "uninstall:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-msix.ps1 -Uninstall"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
