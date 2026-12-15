@@ -148,36 +148,21 @@
       .btn:hover { transform: translateY(-2px); }
       .btn svg { flex: none; }
 
-      .btn-download {
+      .btn-store {
         background: var(--ink);
         color: var(--surface);
         border-color: var(--ink);
       }
 
-      .btn-download:hover { background: #334138; }
+      .btn-store:hover { background: #334138; }
 
-      .btn-store {
+      .btn-download {
         background: var(--surface);
         color: var(--green);
         border-color: #bcd3c3;
       }
 
-      .btn-store:hover { background: var(--green-soft); border-color: var(--green-2); }
-
-      .btn-store[aria-disabled="true"] { cursor: default; }
-      .btn-store[aria-disabled="true"]:hover { transform: none; }
-
-      .soon {
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--muted);
-        background: var(--paper);
-        border: 1px solid var(--line);
-        border-radius: 99px;
-        padding: 2px 7px;
-      }
+      .btn-download:hover { background: var(--green-soft); border-color: var(--green-2); }
 
       .btn-addon {
         background: transparent;
@@ -433,6 +418,21 @@
           </p>
           <div class="cta-row">
             <a
+              class="btn btn-store"
+              href="https://apps.microsoft.com/detail/9PC4Q2XLJVRW"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-umami-event="microsoft-store"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6.5 10.5 4v16L3 17.5z" />
+                <path d="M13.5 4 21 6.5v11L13.5 20z" />
+                <path d="m10.5 9.5 3-1.2v7.4l-3-1.2z" />
+              </svg>
+              <span>Microsoft Store</span>
+            </a>
+
+            <a
               class="btn btn-download"
               href="https://pub-190b44d335df4e4da63c2bc8b98d23fb.r2.dev/OneDay-Setup.exe"
               data-umami-event="download-windows"
@@ -444,18 +444,6 @@
               </svg>
               <span>Download for Windows</span>
               <span class="btn-meta">v0.1.0</span>
-            </a>
-
-            <!-- TODO(Store): once the app is certified, replace href="#" with the
-                 Microsoft Store product URL and remove the "Coming soon" tag. -->
-            <a class="btn btn-store" href="#" aria-disabled="true" data-umami-event="microsoft-store">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 6.5 10.5 4v16L3 17.5z" />
-                <path d="M13.5 4 21 6.5v11L13.5 20z" />
-                <path d="m10.5 9.5 3-1.2v7.4l-3-1.2z" />
-              </svg>
-              <span>Microsoft Store</span>
-              <span class="soon">Coming soon</span>
             </a>
 
             <a
