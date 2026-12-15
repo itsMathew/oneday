@@ -1472,17 +1472,18 @@ html, body, #root {
 .recent-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .recent-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 12px;
-  padding: 4px 6px;
+  padding: 8px 10px;
   border-radius: var(--radius-badge);
   background: var(--wheat-50);
+  min-width: 0;
 }
 
 .cat-dot {
@@ -1506,10 +1507,12 @@ html, body, #root {
   text-align: center;
   min-width: 68px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .recent-label {
   flex: 1;
+  min-width: 0;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -1520,6 +1523,7 @@ html, body, #root {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .muted-count {
@@ -2912,7 +2916,11 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.session-day-group:last-child {
+  margin-bottom: 0;
 }
 
 .session-day-divider {
@@ -2922,8 +2930,37 @@ html, body, #root {
   font-size: 11.5px;
   font-weight: 650;
   color: var(--text-muted);
-  padding: 2px 4px;
+  padding: 4px 4px 8px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.session-history-row {
+  align-items: flex-start;
+}
+
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-time-range {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.session-meta {
+  padding-top: 2px;
+}
+
+.session-actual-dur {
+  min-width: 42px;
+  text-align: right;
 }
 
 .recent-cat {
@@ -2932,6 +2969,7 @@ html, body, #root {
   padding: 2px 7px;
   border-radius: 99px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .recent-cat.cat-building { background: var(--cat-building-bg); color: var(--cat-building-color); }
@@ -2941,11 +2979,13 @@ html, body, #root {
 
 .recent-label-btn {
   flex: 1;
+  min-width: 0;
   text-align: left;
   border: none;
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
+  line-height: 1.35;
   cursor: text;
   white-space: nowrap;
   overflow: hidden;
@@ -2960,11 +3000,12 @@ html, body, #root {
 
 .session-rename-input {
   flex: 1;
+  min-width: 0;
   border: 1px solid var(--border-focus);
   background: #FFFFFF;
   color: var(--text-primary);
   font-size: 13px;
-  padding: 2px 6px;
+  padding: 3px 6px;
   border-radius: 4px;
   outline: none;
 }
@@ -2974,6 +3015,7 @@ html, body, #root {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .focus-quality-pill {
@@ -2983,6 +3025,7 @@ html, body, #root {
   border-radius: 99px;
   background: var(--cat-building-bg);
   color: var(--cat-building-color);
+  white-space: nowrap;
 }
 
 /* ── Goals Tab Progress & Density ─────────────────────────────────────────── */
@@ -3099,6 +3142,7 @@ html, body, #root {
   padding: 3px 8px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .history-mode-btn.active {

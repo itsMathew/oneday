@@ -1223,55 +1223,60 @@ export function Dashboard({
                           {group.items.map((s) => {
                             const startT = fmtTime(s.started_at);
                             const endT = fmtTime(s.ended_at);
-                            const timeRange = startT && endT ? `${startT} – ${endT}` : startT;
+                            const timeRange = startT && endT ? `${startT}–${endT}` : startT;
                             const qualityPct =
                               s.target_secs > 0
                                 ? Math.min(100, Math.round((s.actual_secs / s.target_secs) * 100))
                                 : null;
                             const isEditing = editingSessionId === s.id;
                             return (
-                              <div key={s.id} className="recent-row">
+                              <div key={s.id} className="recent-row session-history-row">
                                 <span className={`cat-dot cat-${s.category.toLowerCase()}`} />
                                 <span className={`recent-cat cat-${s.category.toLowerCase()}`}>
                                   {s.category}
                                 </span>
-                                {isEditing ? (
-                                  <input
-                                    className="session-rename-input"
-                                    autoFocus
-                                    value={editingSessionLabel}
-                                    onChange={(e) => setEditingSessionLabel(e.target.value)}
-                                    onBlur={() => {
-                                      if (onRenameSession && editingSessionLabel.trim() !== s.label) {
-                                        onRenameSession(s.id, editingSessionLabel.trim());
-                                      }
-                                      setEditingSessionId(null);
-                                    }}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") {
-                                        if (onRenameSession) {
+
+                                <div className="session-main">
+                                  {isEditing ? (
+                                    <input
+                                      className="session-rename-input"
+                                      autoFocus
+                                      value={editingSessionLabel}
+                                      onChange={(e) => setEditingSessionLabel(e.target.value)}
+                                      onBlur={() => {
+                                        if (onRenameSession && editingSessionLabel.trim() !== s.label) {
                                           onRenameSession(s.id, editingSessionLabel.trim());
                                         }
                                         setEditingSessionId(null);
-                                      } else if (e.key === "Escape") {
-                                        setEditingSessionId(null);
-                                      }
-                                    }}
-                                  />
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="recent-label-btn"
-                                    title="Click to rename session"
-                                    onClick={() => {
-                                      setEditingSessionId(s.id);
-                                      setEditingSessionLabel(s.label || "");
-                                    }}
-                                  >
-                                    {s.label || "Untitled session"}
-                                  </button>
-                                )}
-                                <div className="recent-right">
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          if (onRenameSession) {
+                                            onRenameSession(s.id, editingSessionLabel.trim());
+                                          }
+                                          setEditingSessionId(null);
+                                        } else if (e.key === "Escape") {
+                                          setEditingSessionId(null);
+                                        }
+                                      }}
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="recent-label-btn"
+                                      title="Click to rename session"
+                                      onClick={() => {
+                                        setEditingSessionId(s.id);
+                                        setEditingSessionLabel(s.label || "");
+                                      }}
+                                    >
+                                      {s.label || "Untitled session"}
+                                    </button>
+                                  )}
+                                  {timeRange && <span className="session-time-range">{timeRange}</span>}
+                                </div>
+
+                                <div className="recent-right session-meta">
                                   {qualityPct !== null && (
                                     <span
                                       className="focus-quality-pill"
@@ -1280,10 +1285,7 @@ export function Dashboard({
                                       {qualityPct}% of {Math.round(s.target_secs / 60)}m
                                     </span>
                                   )}
-                                  <span className="recent-dur">
-                                    {timeRange ? `${timeRange} • ` : ""}
-                                    {formatDuration(s.actual_secs)}
-                                  </span>
+                                  <span className="recent-dur session-actual-dur">{formatDuration(s.actual_secs)}</span>
                                 </div>
                               </div>
                             );

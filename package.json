@@ -1,7 +1,7 @@
-{
+﻿{
   "name": "oneday",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,8 @@
     "pack:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1",
     "install:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-msix.ps1",
     "smoke:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-msix.ps1",
-    "uninstall:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-msix.ps1 -Uninstall"
+    "uninstall:msix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-msix.ps1 -Uninstall",
+    "version:bump": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bump-version.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -29,3 +30,4 @@
     "vite": "^6.0.3"
   }
 }
+
