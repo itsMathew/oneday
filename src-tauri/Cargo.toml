@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "oneday"
 version = "0.1.1"
 description = "OneDay â€” Lightweight Windows distraction & focus tracker"
