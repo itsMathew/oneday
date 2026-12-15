@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Privacy Policy — OneDay</title>
     <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+    <script
+      defer
+      src="https://cloud.umami.is/script.js"
+      data-website-id="29696f4c-6ca1-4c2c-a694-a313aa260b15"
+    ></script>
     <style>
       :root {
         --bg: #f4f1e9;
@@ -105,12 +110,12 @@
 
       <article>
         <h1>Privacy Policy</h1>
-        <p class="updated">Last updated: December 3, 2026</p>
+        <p class="updated">Last updated: December 15, 2026</p>
 
         <p>
-          OneDay is built with a local-first architecture. We do not sell your data,
-          run third-party trackers or ads, or upload your browsing or app usage history
-          to remote servers.
+          OneDay is built with a local-first architecture. We do not sell your data or
+          run ads, and your browsing and app usage history is never uploaded to remote
+          servers. The OneDay website uses cookieless analytics as described below.
         </p>
 
         <h2>1. OneDay Browser Extension</h2>
@@ -153,18 +158,29 @@
 
         <h2>3. Optional Google Tasks &amp; Calendar Sync</h2>
         <p>
-          If you explicitly choose to connect your Google account, OneDay uses Google
-          OAuth with read-only access (<code>calendar.events.readonly</code> and
-          <code>tasks.readonly</code>) solely to display your upcoming events and tasks
-          inside your local OneDay dashboard.
+          If you explicitly choose to connect your Google account, sign-in is handled
+          by a OneDay-operated backend service. That service performs the Google OAuth
+          flow and fetches your upcoming tasks and events with read-only access
+          (<code>calendar.readonly</code>, <code>tasks.readonly</code>, and
+          <code>userinfo.email</code>) so they can be shown in your local OneDay
+          dashboard.
         </p>
         <ul>
           <li>
-            <strong>Local storage &amp; revocation:</strong> OAuth tokens and fetched
-            task/event data are stored locally on your device and are never transmitted
-            to any external server operated by OneDay. You can disconnect your Google
-            account and revoke access at any time from the OneDay dashboard or your
-            Google Account Permissions page.
+            <strong>Local storage:</strong> OneDay stores a session token and your email
+            address locally on your device. The Google OAuth tokens are managed by the
+            OneDay backend and are not stored in the desktop app. Fetched task and event
+            titles are displayed in the dashboard; items you ignore or reorder are
+            remembered locally. OneDay does not send your task or event content to
+            analytics or other third parties.
+          </li>
+          <li>
+            <strong>Disconnect &amp; revocation:</strong> You can disconnect at any time
+            from the OneDay dashboard. This deletes your local session token and the
+            session stored on OneDay&apos;s backend, including the Google access and
+            refresh tokens held there. Signing out does not call Google&apos;s
+            token-revocation endpoint, so to fully revoke access, visit your Google
+            Account Permissions page and remove OneDay&apos;s access.
           </li>
           <li>
             <strong>Google API Limited Use Disclosure:</strong> OneDay&apos;s use and
@@ -174,7 +190,17 @@
           </li>
         </ul>
 
-        <h2>4. Contact</h2>
+        <h2>4. Website Analytics</h2>
+        <p>
+          The OneDay website uses Umami, a cookieless analytics service, to measure
+          aggregate page views and which download buttons are clicked (Windows app,
+          Microsoft Store, and Firefox add-on). Umami processes basic request data such
+          as page URL, referrer, browser and device type, and approximate region. It does
+          not use advertising cookies or follow you across other websites. This website
+          analytics is separate from the optional in-app telemetry described above.
+        </p>
+
+        <h2>5. Contact</h2>
         <p>
           If you have any questions about this policy or how OneDay handles data, please
           contact us at <a href="mailto:support.oneday@gmail.com">support.oneday@gmail.com</a>.
