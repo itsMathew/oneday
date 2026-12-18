@@ -169,4 +169,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ needs.build-windows.outputs.tag_name }}" OneDay-Android.apk --clobber
+          gh release upload "${{ needs.build-windows.outputs.tag_name }}" OneDay-Android.apk -R "${{ github.repository }}" --clobber
