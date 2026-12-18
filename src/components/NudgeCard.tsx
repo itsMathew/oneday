@@ -20,6 +20,7 @@ interface Props {
   onEndSession: () => void;
   onSwitchChilling: () => void;
   onSnooze: (minutes: number) => void;
+  onAllowForSession: () => void;
   onClose: () => void;
 }
 
@@ -33,6 +34,7 @@ export function NudgeCard({
   onEndSession,
   onSwitchChilling,
   onSnooze,
+  onAllowForSession,
   onClose,
 }: Props) {
   const isDistraction = reason === "distraction";
@@ -122,7 +124,7 @@ export function NudgeCard({
                 <button type="button" className="nudge-chip" onClick={() => onSnooze(30)}>
                   30m
                 </button>
-                <button type="button" className="nudge-chip" onClick={() => onSnooze(240)}>
+                <button type="button" className="nudge-chip" onClick={onAllowForSession}>
                   Session
                 </button>
               </div>

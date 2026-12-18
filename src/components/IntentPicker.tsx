@@ -278,6 +278,12 @@ export function IntentPicker({
             placeholder="e.g. Implement auth flow or review PRs"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && canStart) {
+                e.preventDefault();
+                onStart(category!, label, targetMinutes);
+              }
+            }}
             maxLength={60}
           />
 

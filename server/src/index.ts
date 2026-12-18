@@ -29,8 +29,27 @@ const SCOPES = [
 
 const SESSION_PREFIX = "session:";
 const STATE_PREFIX = "oauth_state:";
+const SESSION_TTL_SECS = 60 * 60 * 24 * 90; // 90 days
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function parseCallbackPort(raw: string | undefined): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return String(port);
+}
 
 function randomHex(byteLen: number): string {
   const bytes = new Uint8Array(byteLen);
@@ -98,7 +117,8 @@ async function getValidAccessToken(
   session.expiresAt = now + (data.expires_in ?? 3600) - 60;
   await env.SESSIONS.put(
     `${SESSION_PREFIX}${sessionToken}`,
-    JSON.stringify(session)
+    JSON.stringify(session),
+    { expirationTtl: SESSION_TTL_SECS }
   );
 
   return session.accessToken;
@@ -120,19 +140,33 @@ function suggestCategory(title: string): "Building" | "Learning" {
   return "Building";
 }
 
-function formatWhenLabel(raw: string | undefined, fallback: string): string {
+function formatWhenLabel(
+  raw: string | undefined,
+  fallback: string,
+  timeZone?: string
+): string {
   if (!raw) return fallback;
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return fallback;
-  if (raw.includes("T")) {
-    return date.toLocaleString("en-US", {
+  const tzOption = timeZone ? { timeZone } : {};
+  try {
+    if (raw.includes("T")) {
+      return date.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        ...tzOption,
+      });
+    }
+    return date.toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
+      ...tzOption,
     });
+  } catch {
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   }
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 // ── Hono App ──────────────────────────────────────────────────────────────────
@@ -158,7 +192,11 @@ app.get("/auth/google/start", async (c) => {
     );
   }
 
-  const callbackPort = c.req.query("callback_port");
+  const rawPort = c.req.query("callback_port");
+  const callbackPort = parseCallbackPort(rawPort);
+  if (rawPort && !callbackPort) {
+    return c.text("Invalid callback_port", 400);
+  }
   const state = randomHex(24);
   const stateData: PendingState = { callbackPort };
 
@@ -205,7 +243,7 @@ app.get("/auth/google/callback", async (c) => {
       );
     }
     return c.html(
-      `<html><body style="font-family:sans-serif;padding:40px;"><h2>Authorization failed</h2><p>${msg}</p></body></html>`,
+      `<html><body style="font-family:sans-serif;padding:40px;"><h2>Authorization failed</h2><p>${escapeHtml(msg)}</p></body></html>`,
       400
     );
   }
@@ -263,7 +301,8 @@ app.get("/auth/google/callback", async (c) => {
 
   await c.env.SESSIONS.put(
     `${SESSION_PREFIX}${sessionToken}`,
-    JSON.stringify(session)
+    JSON.stringify(session),
+    { expirationTtl: SESSION_TTL_SECS }
   );
 
   if (stateEntry.callbackPort) {
@@ -347,11 +386,27 @@ app.get("/api/upcoming", async (c) => {
       }),
     ]);
 
+    const timeZone = c.req.query("tz")?.trim() || undefined;
+
+    if (tasksRes.status === 401 || calRes.status === 401) {
+      return c.json({ error: "Google authorization expired" }, 401);
+    }
+
+    if (!tasksRes.ok && !calRes.ok) {
+      return c.json(
+        {
+          error: `Upstream Google API error (tasks=${tasksRes.status}, calendar=${calRes.status})`,
+        },
+        502
+      );
+    }
+
     const items: Array<{
       id: string;
       source: "task" | "calendar";
       title: string;
       when_label: string;
+      when_iso?: string;
       notes: string;
       suggested_category: "Building" | "Learning";
     }> = [];
@@ -374,7 +429,8 @@ app.get("/api/upcoming", async (c) => {
           id: `task:${t.id}`,
           source: "task",
           title,
-          when_label: formatWhenLabel(t.due, "Pending task"),
+          when_label: formatWhenLabel(t.due, "Pending task", timeZone),
+          when_iso: t.due,
           notes: t.notes ?? "",
           suggested_category: suggestCategory(title),
         });
@@ -405,7 +461,8 @@ app.get("/api/upcoming", async (c) => {
           id: `cal:${ev.id}`,
           source: "calendar",
           title,
-          when_label: formatWhenLabel(rawTime, "Upcoming event"),
+          when_label: formatWhenLabel(rawTime, "Upcoming event", timeZone),
+          when_iso: rawTime,
           notes: ev.description ?? "",
           suggested_category: suggestCategory(title),
         });

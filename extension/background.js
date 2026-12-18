@@ -7,6 +7,7 @@ let lastTitle = "";
 let lastTickAt = Date.now();
 let lastSentKey = "";
 let lastSentAt = 0;
+let isUserIdle = false;
 
 function extractDomain(rawUrl) {
   if (!rawUrl) return "";
@@ -118,6 +119,24 @@ async function sendInactive() {
   }
 }
 
+async function checkIdleState() {
+  if (!api.idle || typeof api.idle.queryState !== "function") {
+    return isUserIdle;
+  }
+  try {
+    const state = await new Promise((resolve) => {
+      const maybePromise = api.idle.queryState(300, (s) => resolve(s));
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(resolve, () => resolve("active"));
+      }
+    });
+    isUserIdle = state === "idle" || state === "locked";
+  } catch {
+    // ignore
+  }
+  return isUserIdle;
+}
+
 async function sendCurrentTab(force = false) {
   const now = Date.now();
   const deltaSecs = Math.min(120, Math.max(0, Math.round((now - lastTickAt) / 1000)));
@@ -125,6 +144,13 @@ async function sendCurrentTab(force = false) {
 
   if (await isPaused()) {
     lastDomain = "";
+    return;
+  }
+
+  if (await checkIdleState()) {
+    if (lastDomain) {
+      await sendInactive();
+    }
     return;
   }
 
@@ -229,18 +255,62 @@ api.windows.onFocusChanged.addListener((windowId) => {
   }
 });
 
-api.alarms.create("oneday-heartbeat", { periodInMinutes: 0.5 });
+if (api.idle && api.idle.onStateChanged) {
+  if (typeof api.idle.setDetectionInterval === "function") {
+    try {
+      api.idle.setDetectionInterval(300);
+    } catch {
+      // ignore
+    }
+  }
+  api.idle.onStateChanged.addListener((newState) => {
+    if (newState === "idle" || newState === "locked") {
+      isUserIdle = true;
+      sendInactive();
+    } else {
+      isUserIdle = false;
+      lastTickAt = Date.now();
+      sendCurrentTab(true);
+    }
+  });
+}
+
+if (api.storage && api.storage.onChanged) {
+  api.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "local" && changes.paused) {
+      if (changes.paused.newValue) {
+        sendInactive();
+      } else {
+        lastTickAt = Date.now();
+        sendCurrentTab(true);
+      }
+    }
+  });
+}
+
+async function ensureHeartbeatAlarm() {
+  try {
+    const existing = await api.alarms.get("oneday-heartbeat");
+    if (!existing) {
+      api.alarms.create("oneday-heartbeat", { periodInMinutes: 0.5 });
+    }
+  } catch {
+    api.alarms.create("oneday-heartbeat", { periodInMinutes: 0.5 });
+  }
+}
+
+ensureHeartbeatAlarm();
 api.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "oneday-heartbeat") {
     sendCurrentTab(true);
   }
 });
 
-// Poll every 1.5s so "Close tab" responds immediately even if the popup temporarily took focus
+// Poll every 1.5s while active so "Close tab" responds immediately even if the popup temporarily took focus
 setInterval(async () => {
-  if (await isPaused()) return;
+  if ((await isPaused()) || isUserIdle) return;
   try {
-    const res = await fetch("http://127.0.0.1:47321/api/health");
+    const res = await fetch("http://127.0.0.1:47321/api/health?consume_close=1");
     if (res.ok) {
       const data = await res.json();
       if (data && data.close_domain) {

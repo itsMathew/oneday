@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -53,17 +54,47 @@ fn extract_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+fn is_extension_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    lower.starts_with("chrome-extension://")
+        || lower.starts_with("moz-extension://")
+        || lower.starts_with("safari-web-extension://")
+        || lower.starts_with("extension://")
+}
+
+/// Only accept requests from browser extensions (or non-browser local clients
+/// without web Origin / Referer / cross-site Sec-Fetch-Site headers).
+fn is_allowed_request(origin: Option<&str>, headers: &str) -> bool {
+    if let Some(orig) = origin.map(str::trim).filter(|o| !o.is_empty()) {
+        return is_extension_origin(orig);
+    }
+    if let Some(sec_fetch) = extract_header(headers, "Sec-Fetch-Site") {
+        if sec_fetch.eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+    if let Some(referer) = extract_header(headers, "Referer") {
+        let lower = referer.trim().to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            return false;
+        }
+    }
+    true
+}
+
 fn cors_headers(origin: Option<&str>) -> String {
-    let allow_origin = origin.filter(|o| !o.is_empty()).unwrap_or("*");
-    format!(
-        "Access-Control-Allow-Origin: {}\r\n\
-         Vary: Origin\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
-         Access-Control-Allow-Private-Network: true\r\n\
-         Access-Control-Max-Age: 86400\r\n",
-        allow_origin
-    )
+    match origin.map(str::trim).filter(|o| is_extension_origin(o)) {
+        Some(allow_origin) => format!(
+            "Access-Control-Allow-Origin: {}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
+             Access-Control-Allow-Private-Network: true\r\n\
+             Access-Control-Max-Age: 86400\r\n",
+            allow_origin
+        ),
+        None => "Vary: Origin\r\n".to_string(),
+    }
 }
 
 pub fn spawn_browser_listener(
@@ -88,30 +119,51 @@ pub fn spawn_browser_listener(
                 let mut buf = Vec::with_capacity(4096);
                 let mut tmp = [0u8; 4096];
 
-                // Read until we have the full headers
-                let header_end = loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        return;
+                // Read until we have the full headers (with a 5s timeout)
+                let header_end = match tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let Ok(n) = socket.read(&mut tmp).await else {
+                            return None;
+                        };
+                        if n == 0 {
+                            return None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            return Some(pos + 4);
+                        }
+                        if buf.len() > 32768 {
+                            return None;
+                        }
                     }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break pos + 4;
-                    }
-                    if buf.len() > 32768 {
-                        return;
-                    }
+                })
+                .await
+                {
+                    Ok(Some(pos)) => pos,
+                    _ => return,
                 };
 
                 let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
                 let first_line = headers_str.lines().next().unwrap_or("");
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
-                let path = parts.next().unwrap_or("");
+                let raw_path = parts.next().unwrap_or("");
+                let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
                 let origin = extract_header(&headers_str, "Origin");
                 let cors = cors_headers(origin);
+
+                if !is_allowed_request(origin, &headers_str) {
+                    let err_body = r#"{"ok":false,"error":"forbidden origin"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        cors,
+                        err_body.len(),
+                        err_body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
 
                 // Read remaining body bytes if Content-Length is specified
                 let content_length: usize = extract_header(&headers_str, "Content-Length")
@@ -119,15 +171,18 @@ pub fn spawn_browser_listener(
                     .unwrap_or(0)
                     .min(65536);
 
-                while buf.len() < header_end + content_length {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        break;
-                    };
-                    if n == 0 {
-                        break;
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    while buf.len() < header_end + content_length {
+                        let Ok(n) = socket.read(&mut tmp).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
                     }
-                    buf.extend_from_slice(&tmp[..n]);
-                }
+                })
+                .await;
 
                 // Handle CORS preflight
                 if method == "OPTIONS" {
@@ -141,7 +196,12 @@ pub fn spawn_browser_listener(
                 }
 
                 if method == "GET" && path == "/api/health" {
-                    let close_dom = close_slot.lock().unwrap().take();
+                    let consume_close = query.split('&').any(|kv| kv == "consume_close=1");
+                    let close_dom = if consume_close {
+                        close_slot.lock().unwrap().take()
+                    } else {
+                        None
+                    };
                     let body = if let Some(dom) = close_dom {
                         serde_json::json!({ "ok": true, "app": "OneDay", "close_domain": dom })
                             .to_string()
@@ -233,4 +293,31 @@ pub fn spawn_browser_listener(
     });
 
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_extension_origins_and_blocks_web_origins() {
+        assert!(is_allowed_request(
+            Some("chrome-extension://abcdefghijklmnop"),
+            ""
+        ));
+        assert!(is_allowed_request(
+            Some("moz-extension://1234-5678"),
+            ""
+        ));
+        assert!(!is_allowed_request(Some("https://evil.com"), ""));
+        assert!(!is_allowed_request(Some("http://localhost:3000"), ""));
+        assert!(!is_allowed_request(
+            None,
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:47321\r\nSec-Fetch-Site: cross-site\r\n\r\n"
+        ));
+        assert!(!is_allowed_request(
+            None,
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:47321\r\nReferer: https://evil.com/\r\n\r\n"
+        ));
+    }
 }

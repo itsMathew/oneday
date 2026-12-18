@@ -38,8 +38,41 @@ pub struct UpcomingItem {
 }
 
 #[derive(Debug, Deserialize)]
+struct BackendUpcomingItem {
+    id: String,
+    source: String,
+    title: String,
+    when_label: String,
+    #[serde(default)]
+    when_iso: Option<String>,
+    notes: String,
+    suggested_category: String,
+    #[serde(default)]
+    logged_secs: i64,
+}
+
+#[derive(Debug, Deserialize)]
 struct UpcomingResponse {
-    items: Vec<UpcomingItem>,
+    items: Vec<BackendUpcomingItem>,
+}
+
+fn format_local_when_label(when_iso: Option<&str>, fallback: &str) -> String {
+    let Some(raw) = when_iso.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    if raw.contains('T') {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            let local = dt.with_timezone(&chrono::Local);
+            return local
+                .format("%b %d, %I:%M %p")
+                .to_string()
+                .replace(" 0", " ");
+        }
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(raw.get(..10).unwrap_or(raw), "%Y-%m-%d") {
+        return d.format("%b %d").to_string().replace(" 0", " ");
+    }
+    fallback.to_string()
 }
 
 fn resolve_backend_url(db: &DbHandle) -> Result<String> {
@@ -234,5 +267,17 @@ pub async fn fetch_upcoming_items(db: &DbHandle) -> Result<Vec<UpcomingItem>> {
         .await
         .context("Invalid response from Hono backend")?;
 
-    Ok(parsed.items)
+    Ok(parsed
+        .items
+        .into_iter()
+        .map(|item| UpcomingItem {
+            id: item.id,
+            source: item.source,
+            title: item.title,
+            when_label: format_local_when_label(item.when_iso.as_deref(), &item.when_label),
+            notes: item.notes,
+            suggested_category: item.suggested_category,
+            logged_secs: item.logged_secs,
+        })
+        .collect())
 }

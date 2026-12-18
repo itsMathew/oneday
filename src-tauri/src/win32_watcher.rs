@@ -3,14 +3,13 @@
 
 #![allow(non_snake_case)]
 #![allow(dead_code)]
-#![allow(static_mut_refs)]
 #![allow(unused_must_use)]
 #![allow(function_casts_as_integer)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
@@ -94,7 +93,7 @@ unsafe extern "system" fn win_event_proc(
 
     EVENT_TX.with(|tx| {
         if let Some(sender) = tx.borrow().as_ref() {
-            let _ = sender.blocking_send(ev);
+            let _ = sender.try_send(ev);
         }
     });
 }
@@ -105,14 +104,15 @@ unsafe fn get_exe_info_for_pid(pid: u32) -> (String, String) {
     if let Ok(h) = handle {
         let mut buf = [0u16; 512];
         let mut size = buf.len() as u32;
-        if QueryFullProcessImageNameW(
+        let ok = QueryFullProcessImageNameW(
             h,
             PROCESS_NAME_WIN32,
             windows::core::PWSTR(buf.as_mut_ptr()),
             &mut size,
         )
-        .is_ok()
-        {
+        .is_ok();
+        let _ = CloseHandle(h);
+        if ok {
             let path = String::from_utf16_lossy(&buf[..size as usize]);
             let name = std::path::Path::new(&path)
                 .file_name()
@@ -177,9 +177,8 @@ unsafe fn is_afk() -> bool {
 
 // ── WTS subclassing (session unlock) ─────────────────────────────────────────
 
-static mut PREV_WNDPROC: Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT> =
-    None;
-static mut UNLOCK_TX: Option<mpsc::Sender<WindowEvent>> = None;
+static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static UNLOCK_TX: OnceLock<mpsc::Sender<WindowEvent>> = OnceLock::new();
 
 unsafe extern "system" fn subclassed_wnd_proc(
     hwnd: HWND,
@@ -190,8 +189,8 @@ unsafe extern "system" fn subclassed_wnd_proc(
     if msg == WM_WTSSESSION_CHANGE {
         let event_code = wparam.0 as u16;
         if event_code == WTS_SESSION_UNLOCK {
-            if let Some(tx) = &UNLOCK_TX {
-                let _ = tx.blocking_send(WindowEvent {
+            if let Some(tx) = UNLOCK_TX.get() {
+                let _ = tx.try_send(WindowEvent {
                     hwnd: hwnd.0 as isize,
                     exe_name: "__SESSION_UNLOCK__".into(),
                     exe_path: String::new(),
@@ -202,8 +201,8 @@ unsafe extern "system" fn subclassed_wnd_proc(
             }
         }
     } else if msg == WM_POWERBROADCAST && wparam.0 == PBT_APMSUSPEND {
-        if let Some(tx) = &UNLOCK_TX {
-            let _ = tx.blocking_send(WindowEvent {
+        if let Some(tx) = UNLOCK_TX.get() {
+            let _ = tx.try_send(WindowEvent {
                 hwnd: hwnd.0 as isize,
                 exe_name: "__SYSTEM_SUSPEND__".into(),
                 exe_path: String::new(),
@@ -213,8 +212,8 @@ unsafe extern "system" fn subclassed_wnd_proc(
             });
         }
     } else if msg == WM_QUERYENDSESSION || (msg == WM_ENDSESSION && wparam.0 != 0) {
-        if let Some(tx) = &UNLOCK_TX {
-            let _ = tx.blocking_send(WindowEvent {
+        if let Some(tx) = UNLOCK_TX.get() {
+            let _ = tx.try_send(WindowEvent {
                 hwnd: hwnd.0 as isize,
                 exe_name: "__SYSTEM_SHUTDOWN__".into(),
                 exe_path: String::new(),
@@ -224,8 +223,8 @@ unsafe extern "system" fn subclassed_wnd_proc(
             });
         }
     } else if msg == WM_HOTKEY && wparam.0 as i32 == HOTKEY_ID {
-        if let Some(tx) = &UNLOCK_TX {
-            let _ = tx.blocking_send(WindowEvent {
+        if let Some(tx) = UNLOCK_TX.get() {
+            let _ = tx.try_send(WindowEvent {
                 hwnd: hwnd.0 as isize,
                 exe_name: "__GLOBAL_HOTKEY__".into(),
                 exe_path: String::new(),
@@ -236,7 +235,10 @@ unsafe extern "system" fn subclassed_wnd_proc(
         }
     }
 
-    if let Some(prev) = PREV_WNDPROC {
+    let prev_raw = PREV_WNDPROC.load(Ordering::Acquire);
+    if prev_raw != 0 {
+        let prev: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+            std::mem::transmute(prev_raw);
         CallWindowProcW(Some(prev), hwnd, msg, wparam, lparam)
     } else {
         DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -279,10 +281,12 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                     0, // any thread
                     WINEVENT_OUTOFCONTEXT,
                 );
-                assert!(!hook.is_invalid(), "SetWinEventHook failed");
+                if hook.is_invalid() {
+                    eprintln!("OneDay: SetWinEventHook failed; relying on timer foreground poll");
+                }
 
                 // ── Register WTS session notification ────────────────────────
-                UNLOCK_TX = Some(tx_unlock);
+                let _ = UNLOCK_TX.set(tx_unlock);
 
                 if !tauri_hwnd.is_invalid() {
                     let _ = WTSRegisterSessionNotification(tauri_hwnd, NOTIFY_FOR_THIS_SESSION);
@@ -296,7 +300,7 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                         subclassed_wnd_proc as isize,
                     );
                     if prev_raw != 0 {
-                        PREV_WNDPROC = Some(std::mem::transmute(prev_raw));
+                        PREV_WNDPROC.store(prev_raw, Ordering::Release);
                     }
                 }
 
@@ -314,7 +318,7 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                         let mut pid: u32 = 0;
                         GetWindowThreadProcessId(fg, Some(&mut pid));
                         let (exe_name, exe_path) = get_exe_info_for_pid(pid);
-                        let _ = tx_afk.blocking_send(WindowEvent {
+                        let _ = tx_afk.try_send(WindowEvent {
                             hwnd: fg.0 as isize,
                             exe_name,
                             exe_path,
@@ -347,7 +351,7 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                     if msg.message == WM_TIMER {
                         let afk_now = is_afk();
                         if afk_now {
-                            let _ = tx_afk.blocking_send(WindowEvent {
+                            let _ = tx_afk.try_send(WindowEvent {
                                 hwnd: 0,
                                 exe_name: String::new(),
                                 exe_path: String::new(),
@@ -368,7 +372,7 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                                 let mut pid: u32 = 0;
                                 GetWindowThreadProcessId(fg, Some(&mut pid));
                                 let (exe_name, exe_path) = get_exe_info_for_pid(pid);
-                                let _ = tx_afk.blocking_send(WindowEvent {
+                                let _ = tx_afk.try_send(WindowEvent {
                                     hwnd: fg.0 as isize,
                                     exe_name,
                                     exe_path,
@@ -385,7 +389,9 @@ pub fn spawn_watcher(tauri_hwnd_raw: isize) -> (mpsc::Receiver<WindowEvent>, Arc
                 }
 
                 // Cleanup
-                let _ = UnhookWinEvent(hook);
+                if !hook.is_invalid() {
+                    let _ = UnhookWinEvent(hook);
+                }
                 if !tauri_hwnd.is_invalid() {
                     use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
                     let _ = UnregisterHotKey(tauri_hwnd, HOTKEY_ID);

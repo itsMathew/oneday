@@ -77,6 +77,9 @@ export function BlockerCard({
             <ClockIcon size={11} />
             Remind in
           </span>
+          <button type="button" className="nudge-chip" onClick={() => onSnooze(5)}>
+            5m
+          </button>
           <button type="button" className="nudge-chip" onClick={() => onSnooze(15)}>
             15m
           </button>
