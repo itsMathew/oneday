@@ -73,10 +73,15 @@ jobs:
           aws s3 cp $exe.FullName "s3://oneday-downloads/OneDay-Setup.exe" --endpoint-url $env:R2_ENDPOINT --cache-control "no-cache"
 
   build-android:
-    needs: build-windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+
+      - name: Read app version
+        id: meta
+        run: |
+          VERSION=$(jq -r .version package.json)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -125,24 +130,43 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ steps.sign.outputs.keystore_password }}
           ANDROID_KEY_ALIAS: ${{ steps.sign.outputs.key_alias }}
           ANDROID_KEY_PASSWORD: ${{ steps.sign.outputs.key_password }}
-          ANDROID_VERSION_NAME: ${{ needs.build-windows.outputs.version }}
+          ANDROID_VERSION_NAME: ${{ steps.meta.outputs.version }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: |
           gradle -p android assembleRelease --no-daemon
           cp android/app/build/outputs/apk/release/app-release.apk OneDay-Android.apk
 
-      - name: Upload signed APK to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ needs.build-windows.outputs.tag_name }}" OneDay-Android.apk --clobber
+      - name: Upload APK artifact for release
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneday-android-apk
+          path: OneDay-Android.apk
+          retention-days: 1
 
       - name: Upload signed APK to Cloudflare R2
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_ENDPOINT != '' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: |
-          aws s3 cp OneDay-Android.apk "s3://oneday-downloads/OneDay-Android.apk" --endpoint-url $env:R2_ENDPOINT --cache-control "no-cache"
+          if [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$R2_ENDPOINT" ]; then
+            aws s3 cp OneDay-Android.apk "s3://oneday-downloads/OneDay-Android.apk" --endpoint-url "$R2_ENDPOINT" --cache-control "no-cache"
+          else
+            echo "R2 secrets not configured; skipping R2 APK upload."
+          fi
+
+  publish-android:
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: oneday-android-apk
+
+      - name: Upload signed APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.build-windows.outputs.tag_name }}" OneDay-Android.apk --clobber
