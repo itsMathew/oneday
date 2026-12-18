@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <!--
   MSIX package manifest for the Microsoft Store build of OneDay.
 
@@ -27,7 +27,7 @@
   <Identity
     Name="itsmathew.OneDayDesktop"
     Publisher="CN=F27ACB51-0BFC-4972-8F9F-B469F4245E50"
-    Version="0.1.1.0" />
+    Version="0.1.2.0" />
 
   <Properties>
     <DisplayName>OneDay Desktop</DisplayName>
@@ -76,4 +76,5 @@
     <rescap:Capability Name="runFullTrust" />
   </Capabilities>
 </Package>
+
 
