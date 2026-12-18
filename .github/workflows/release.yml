@@ -18,8 +18,19 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Read app version
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          echo "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
+          echo "tag_name=v$($pkg.version)" >> $env:GITHUB_OUTPUT
 
       - name: Setup Node
         uses: actions/setup-node@v5
@@ -60,3 +71,78 @@ jobs:
           $exe = Get-ChildItem -Path "target/release/bundle/nsis/*.exe" | Select-Object -First 1
           if (-not $exe) { throw "NSIS installer not found!" }
           aws s3 cp $exe.FullName "s3://oneday-downloads/OneDay-Setup.exe" --endpoint-url $env:R2_ENDPOINT --cache-control "no-cache"
+
+  build-android:
+    needs: build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Prepare Android signing keystore
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ runner.temp }}/oneday-release.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "keystore_password=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
+            echo "key_alias=${ANDROID_KEY_ALIAS:-oneday}" >> "$GITHUB_OUTPUT"
+            echo "key_password=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating an ephemeral signing keystore. Set ANDROID_KEYSTORE_BASE64 for consistent app updates."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias oneday \
+              -storepass oneday-release \
+              -keypass oneday-release \
+              -dname "CN=One Day, O=One Day, C=US"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "keystore_password=oneday-release" >> "$GITHUB_OUTPUT"
+            echo "key_alias=oneday" >> "$GITHUB_OUTPUT"
+            echo "key_password=oneday-release" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed Android release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ steps.sign.outputs.keystore_password }}
+          ANDROID_KEY_ALIAS: ${{ steps.sign.outputs.key_alias }}
+          ANDROID_KEY_PASSWORD: ${{ steps.sign.outputs.key_password }}
+          ANDROID_VERSION_NAME: ${{ needs.build-windows.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle -p android assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk OneDay-Android.apk
+
+      - name: Upload signed APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.build-windows.outputs.tag_name }}" OneDay-Android.apk --clobber
+
+      - name: Upload signed APK to Cloudflare R2
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_ENDPOINT != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          aws s3 cp OneDay-Android.apk "s3://oneday-downloads/OneDay-Android.apk" --endpoint-url $env:R2_ENDPOINT --cache-control "no-cache"

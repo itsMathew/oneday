@@ -1116,6 +1116,22 @@ html, body, #root {
   flex-shrink: 0;
 }
 
+.dash-intention-strip.live {
+  border-color: var(--cat-building-border);
+  background: #FBFDFB;
+}
+
+.intention-live-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dash-global-error {
+  margin: 10px 24px 0;
+}
+
 .intention-main {
   display: flex;
   flex-direction: column;
@@ -3243,6 +3259,504 @@ html, body, #root {
   font-size: 10px;
   color: var(--text-muted);
 }
+
+/* ── TimerPill Daily Todos View ──────────────────────────────────────────── */
+.pill-morph-container.expanded.todos-view {
+  height: 268px;
+}
+
+.pill-todos-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.pill-morph-container.collapsed .pill-todos-toggle {
+  display: none;
+}
+
+.pill-todos-toggle:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.pill-todos-toggle.active {
+  background: var(--cat-building-bg);
+  border-color: var(--cat-building-border);
+  color: var(--cat-building-color);
+}
+
+.pill-todos-badge {
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-todos-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+}
+
+.pill-todo-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pill-todo-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.pill-todo-input:focus {
+  border-color: var(--border-strong);
+}
+
+.pill-todo-repeat,
+.pill-todo-add-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.pill-todo-repeat.active {
+  background: var(--cat-learning-bg);
+  border-color: var(--cat-learning-border);
+  color: var(--cat-learning-color);
+}
+
+.pill-todo-add-btn:not(:disabled):hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.pill-todo-add-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pill-todo-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.pill-todo-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 18px 8px;
+  line-height: 1.4;
+}
+
+.pill-todo-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.pill-todo-row.done {
+  opacity: 0.62;
+}
+
+.pill-todo-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  background: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.pill-todo-check.checked {
+  background: var(--cat-building-color);
+  border-color: var(--cat-building-color);
+}
+
+.pill-todo-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-todo-row.done .pill-todo-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.pill-todo-rec {
+  color: var(--cat-learning-color);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.pill-todo-action {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: all 0.12s ease;
+}
+
+.pill-todo-action:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.pill-todo-action.danger:hover {
+  color: #B91C1C;
+  background: #FEE2E2;
+}
+
+/* ── Dashboard Daily Todo Checklist ──────────────────────────────────────── */
+.daily-todo-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.daily-todo-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.daily-todo-header h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.daily-todo-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.daily-repeat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  height: 30px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.daily-repeat-toggle.active {
+  background: var(--cat-learning-bg);
+  border-color: var(--cat-learning-border);
+  color: var(--cat-learning-color);
+}
+
+.daily-todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.daily-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  transition: background 0.15s ease;
+}
+
+.daily-todo-item.done {
+  opacity: 0.65;
+}
+
+.daily-todo-check {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: all 0.15s ease;
+}
+
+.daily-todo-check.checked {
+  background: var(--cat-building-color);
+  border-color: var(--cat-building-color);
+}
+
+.daily-todo-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.daily-todo-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daily-todo-item.done .daily-todo-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.daily-todo-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.daily-todo-badge.recurring {
+  background: var(--cat-learning-bg);
+  color: var(--cat-learning-color);
+  border: 1px solid var(--cat-learning-border);
+}
+
+.daily-todo-badge.today-only {
+  background: var(--wheat-200);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+/* ── Desktop / Phone / All Screen Time Toggle ────────────────────────────── */
+.device-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--wheat-200);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  padding: 2px;
+  gap: 2px;
+}
+
+.device-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.device-filter-btn:hover {
+  color: var(--text-primary);
+}
+
+.device-filter-btn.active {
+  background: #ffffff;
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.phone-sync-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 12px;
+}
+
+.phone-sync-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.phone-sync-hint code {
+  font-size: 11px;
+  background: var(--wheat-200);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 8px;
+  border-radius: 5px;
+  color: var(--text-primary);
+  user-select: text;
+}
+
+.phone-usage-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.usage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.usage-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.usage-sync-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.usage-app-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-app-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.device-source-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.device-source-tag.phone {
+  background: var(--cat-learning-bg);
+  color: var(--cat-learning-color);
+  border: 1px solid var(--cat-learning-border);
+}
+
+.device-source-tag.desktop {
+  background: var(--wheat-300);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+}
+
+.usage-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--wheat-300);
+  overflow: hidden;
+}
+
+.usage-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.usage-bar-fill.prod { background: var(--cat-building-color); }
+.usage-bar-fill.neut { background: var(--cat-neutral-color); }
+.usage-bar-fill.dist { background: var(--cat-chilling-color); }
 
 /* -- Reduced Motion (Windows "Animation effects" off) ----------------------- */
 @media (prefers-reduced-motion: reduce) {

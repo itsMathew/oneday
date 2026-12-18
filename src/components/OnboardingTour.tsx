@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import logoUrl from "../../Logo SVG.svg";
 
-const PRIVACY_URL = "https://YOUR_SITE_DOMAIN/privacy";
-const TERMS_URL = "https://YOUR_SITE_DOMAIN/terms";
+const PRIVACY_URL = "https://1-day.pages.dev/privacy";
+const TERMS_URL = "https://1-day.pages.dev/terms";
 import { ArrowRightIcon, FocusIcon, GlobeIcon, XIcon } from "./Icons";
 
 interface TourStep {

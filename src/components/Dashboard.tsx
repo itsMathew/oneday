@@ -3,11 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import logoUrl from "../../Logo SVG.svg";
 import type {
+  DailyTodo,
   DailyTrendPoint,
   GoogleStatus,
   IgnoredScreentimeApp,
   IgnoredUpcomingItem,
+  LocalSyncInfo,
   LongTermGoal,
+  PhoneUsageReport,
+  SessionState,
   SessionSummary,
   TodayUsageReport,
   UpcomingItem,
@@ -23,6 +27,7 @@ import {
   GlobeIcon,
   GripVerticalIcon,
   MinimizeIcon,
+  PauseIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
@@ -34,6 +39,9 @@ import {
 } from "./Icons";
 
 interface Props {
+  sessionState?: SessionState | null;
+  actionError?: string | null;
+  onClearActionError?: () => void;
   googleStatus: GoogleStatus;
   upcomingItems: UpcomingItem[];
   loadingGoogle: boolean;
@@ -41,6 +49,8 @@ interface Props {
   goals: LongTermGoal[];
   recentSessions: SessionSummary[];
   todayUsage: TodayUsageReport | null;
+  phoneUsage?: PhoneUsageReport | null;
+  localSyncInfo?: LocalSyncInfo | null;
   ignoredUpcoming: IgnoredUpcomingItem[];
   ignoredScreentime: IgnoredScreentimeApp[];
   distractingItems: string[];
@@ -83,10 +93,24 @@ interface Props {
   onRenameSession?: (sessionId: number, label: string) => Promise<void>;
   onReorderUpcoming: (reordered: UpcomingItem[]) => Promise<void>;
   onAddLocalTask: (title: string, category: string) => Promise<void>;
+  dailyTodos: DailyTodo[];
+  onAddDailyTodo: (title: string, category: string, isRecurring: boolean) => Promise<void>;
+  onToggleDailyTodo: (id: number) => Promise<void>;
+  onDeleteDailyTodo: (id: number) => Promise<void>;
+  onClearPhoneUsage?: () => Promise<void>;
   onOpenPicker: (prefill?: { category: string; label: string }) => void;
   onQuickStart: (category: string, label: string, minutes: number) => void;
+  onTogglePause?: () => void;
+  onEndSession?: () => void;
+  onReturnToPill?: () => void;
   /** Last duration the person chose, so one-click starts feel predictable. */
   preferredMinutes?: number;
+}
+
+function formatTimerClock(seconds: number): string {
+  const m = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const s = (seconds % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
 }
 
 function formatDuration(secs: number): string {
@@ -96,6 +120,40 @@ function formatDuration(secs: number): string {
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+}
+
+function normalizeAppGroupKey(name: string, rawId: string): string {
+  const cleanName = name
+    .trim()
+    .toLowerCase()
+    .replace(/\.exe$/i, "")
+    .replace(/\s+/g, " ");
+  const cleanRaw = rawId
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, "")
+    .replace(/\.exe$/i, "");
+
+  // Known cross-platform aliases (domain / package / desktop exe)
+  const hay = `${cleanName} ${cleanRaw}`;
+  if (hay.includes("instagram")) return "instagram";
+  if (hay.includes("youtube")) return "youtube";
+  if (hay.includes("reddit")) return "reddit";
+  if (hay.includes("tiktok") || hay.includes("musically")) return "tiktok";
+  if (hay.includes("netflix")) return "netflix";
+  if (hay.includes("twitch")) return "twitch";
+  if (hay.includes("spotify")) return "spotify";
+  if (hay.includes("discord")) return "discord";
+  if (hay.includes("slack")) return "slack";
+  if (hay.includes("notion")) return "notion";
+  if (hay.includes("obsidian")) return "obsidian";
+  if (hay.includes("whatsapp")) return "whatsapp";
+  if (hay.includes("telegram")) return "telegram";
+  if (cleanRaw === "x.com" || cleanRaw === "twitter.com" || cleanRaw === "com.twitter.android" || cleanName === "x" || cleanName === "twitter") {
+    return "x";
+  }
+
+  return cleanName || cleanRaw.replace(/\.(com|org|net|io|tv|app)$/i, "");
 }
 
 function toLocalDateStr(d: Date = new Date()): string {
@@ -121,6 +179,9 @@ function formatDateLabel(dateStr: string): string {
 }
 
 export function Dashboard({
+  sessionState = null,
+  actionError = null,
+  onClearActionError,
   googleStatus,
   upcomingItems,
   loadingGoogle,
@@ -128,6 +189,8 @@ export function Dashboard({
   goals,
   recentSessions,
   todayUsage,
+  phoneUsage = null,
+  localSyncInfo = null,
   ignoredUpcoming,
   ignoredScreentime,
   distractingItems,
@@ -164,8 +227,16 @@ export function Dashboard({
   onRenameSession,
   onReorderUpcoming,
   onAddLocalTask,
+  dailyTodos,
+  onAddDailyTodo,
+  onToggleDailyTodo,
+  onDeleteDailyTodo,
+  onClearPhoneUsage,
   onOpenPicker,
   onQuickStart,
+  onTogglePause,
+  onEndSession,
+  onReturnToPill,
   preferredMinutes = 25,
 }: Props) {
   const [activeTabState, setActiveTabState] = useState<
@@ -184,9 +255,14 @@ export function Dashboard({
 
   const [localTaskTitle, setLocalTaskTitle] = useState("");
   const [localTaskCat, setLocalTaskCat] = useState("Building");
+  const [todoTitle, setTodoTitle] = useState("");
+  const [todoCat, setTodoCat] = useState("Building");
+  const [todoRecurring, setTodoRecurring] = useState(true);
   const [newDistractName, setNewDistractName] = useState("");
   const [newNeutralName, setNewNeutralName] = useState("");
   const [showOtherApps, setShowOtherApps] = useState(false);
+  const [usageDeviceFilter, setUsageDeviceFilter] = useState<"desktop" | "phone" | "all">("desktop");
+  const [confirmForgetPhone, setConfirmForgetPhone] = useState(false);
   const [quickCat, setQuickCat] = useState<"Building" | "Learning" | "Gaming" | "Chilling">("Building");
   const [quickMins, setQuickMins] = useState<number>(preferredMinutes);
   const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
@@ -271,6 +347,13 @@ export function Dashboard({
     await onAddLocalTask(localTaskTitle.trim(), localTaskCat);
     setLocalTaskTitle("");
   };
+
+  const handleCreateDailyTodo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!todoTitle.trim()) return;
+    await onAddDailyTodo(todoTitle.trim(), todoCat, todoRecurring);
+    setTodoTitle("");
+  };
   const [showBackendConfig, setShowBackendConfig] = useState(false);
   const [backendUrl, setBackendUrl] = useState(googleStatus.backend_url || "");
   const [savingConfig, setSavingConfig] = useState(false);
@@ -325,6 +408,8 @@ export function Dashboard({
   const activeGoal = goals.find((g) => g.is_active);
   const intentionTitle = upcomingItems[0]?.title || activeGoal?.title || "";
   const distractionSecs = todayUsage?.distracting_secs ?? 0;
+
+  const activeSession = sessionState?.kind === "Active" ? sessionState : null;
 
   return (
     <div className="dashboard">
@@ -382,15 +467,34 @@ export function Dashboard({
         </nav>
 
         <div className="dash-header-actions">
-          <button
-            type="button"
-            className="dash-primary-btn"
-            data-tour="start-focus-btn"
-            onClick={() => onOpenPicker()}
-          >
-            <span>Start Focus</span>
-            <ArrowRightIcon size={14} />
-          </button>
+          {activeSession && onReturnToPill ? (
+            <button
+              type="button"
+              className="dash-primary-btn"
+              data-tour="start-focus-btn"
+              title="Collapse back to floating timer pill"
+              onClick={onReturnToPill}
+            >
+              <span
+                className={`cat-dot cat-${activeSession.intent_category.toLowerCase()}`}
+              />
+              <span>
+                {activeSession.intent_category} ·{" "}
+                {formatTimerClock(activeSession.elapsed_seconds)}
+              </span>
+              <ArrowRightIcon size={14} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="dash-primary-btn"
+              data-tour="start-focus-btn"
+              onClick={() => onOpenPicker()}
+            >
+              <span>Start Focus</span>
+              <ArrowRightIcon size={14} />
+            </button>
+          )}
 
           <div className="win-controls">
             <button
@@ -415,43 +519,125 @@ export function Dashboard({
         </div>
       </header>
 
+      {actionError && (
+        <div className="dash-error dash-global-error" role="alert">
+          <span>{actionError}</span>
+          {onClearActionError && (
+            <button
+              type="button"
+              className="dash-error-retry"
+              onClick={onClearActionError}
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ── Page Content ── */}
       {activeTab === "overview" ? (
         <div className="dash-grid">
-          {/* ── Today strip: intention first, stats second ── */}
-          <div className="dash-intention-strip">
-            <div className="intention-main">
-              <span className="intention-label">Today's intention</span>
-              <span className="intention-title">
-                {intentionTitle || "Nothing picked yet"}
-              </span>
-            </div>
-            <div className="intention-stats">
-              <span
-                className="intention-stat"
-                title="Focus sessions completed today"
-              >
-                <FocusIcon size={13} />
-                {formatDuration(focusTodaySecs)} focused
-              </span>
-              {distractionSecs > 0 && (
-                <span
-                  className={`intention-stat${distractionSecs >= 900 ? " warn" : ""}`}
-                  title="Time on apps and sites you marked distracting"
+          {/* ── Today strip: live session controls if active, otherwise intention + stats ── */}
+          <div className={`dash-intention-strip${activeSession ? " live" : ""}`}>
+            {activeSession ? (
+              <>
+                <div className="intention-main">
+                  <span className="intention-label">
+                    Current {activeSession.intent_category} session
+                    {activeSession.is_paused ? " · Paused" : ""}
+                  </span>
+                  <span className="intention-title">
+                    {activeSession.task_label || activeSession.intent_category}
+                  </span>
+                </div>
+                <div className="intention-stats">
+                  <span className="intention-stat">
+                    <ClockIcon size={13} />
+                    {formatTimerClock(activeSession.elapsed_seconds)}
+                    {activeSession.target_minutes > 0
+                      ? ` / ${activeSession.target_minutes}m`
+                      : ""}
+                  </span>
+                  <span
+                    className="intention-stat"
+                    title="Focus sessions completed today"
+                  >
+                    <FocusIcon size={13} />
+                    {formatDuration(focusTodaySecs)} focused
+                  </span>
+                </div>
+                <div className="intention-live-actions">
+                  {onTogglePause && (
+                    <button
+                      type="button"
+                      className="dash-secondary-btn small"
+                      onClick={onTogglePause}
+                    >
+                      {activeSession.is_paused ? (
+                        <PlayIcon size={11} />
+                      ) : (
+                        <PauseIcon size={11} />
+                      )}
+                      <span>{activeSession.is_paused ? "Resume" : "Pause"}</span>
+                    </button>
+                  )}
+                  {onEndSession && (
+                    <button
+                      type="button"
+                      className="dash-secondary-btn small"
+                      onClick={onEndSession}
+                    >
+                      <span>End</span>
+                    </button>
+                  )}
+                  {onReturnToPill && (
+                    <button
+                      type="button"
+                      className="intention-start"
+                      onClick={onReturnToPill}
+                    >
+                      <span>Floating pill</span>
+                      <ArrowRightIcon size={11} />
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="intention-main">
+                  <span className="intention-label">Today's intention</span>
+                  <span className="intention-title">
+                    {intentionTitle || "Nothing picked yet"}
+                  </span>
+                </div>
+                <div className="intention-stats">
+                  <span
+                    className="intention-stat"
+                    title="Focus sessions completed today"
+                  >
+                    <FocusIcon size={13} />
+                    {formatDuration(focusTodaySecs)} focused
+                  </span>
+                  {distractionSecs > 0 && (
+                    <span
+                      className={`intention-stat${distractionSecs >= 900 ? " warn" : ""}`}
+                      title="Time on apps and sites you marked distracting"
+                    >
+                      <ShieldAlertIcon size={13} />
+                      {formatDuration(distractionSecs)} off-track
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="intention-start"
+                  onClick={() => onOpenPicker()}
                 >
-                  <ShieldAlertIcon size={13} />
-                  {formatDuration(distractionSecs)} off-track
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="intention-start"
-              onClick={() => onOpenPicker()}
-            >
-              <PlayIcon size={11} />
-              <span>{intentionTitle ? "Start" : "Pick a focus"}</span>
-            </button>
+                  <PlayIcon size={11} />
+                  <span>{intentionTitle ? "Start" : "Pick a focus"}</span>
+                </button>
+              </>
+            )}
           </div>
 
           {/* ── Right Column: Tasks ── */}
@@ -691,9 +877,15 @@ export function Dashboard({
                         <button
                           type="button"
                           className="pick-item-btn"
-                          title="Start a focus session on this task"
+                          title={`Start a ${
+                            preferredMinutes > 0 ? `${preferredMinutes}m` : "Open"
+                          } focus session on this task`}
                           onClick={() =>
-                            onQuickStart(item.suggested_category, item.title, 25)
+                            onQuickStart(
+                              item.suggested_category,
+                              item.title,
+                              preferredMinutes
+                            )
                           }
                         >
                           <span>Start</span>
@@ -716,6 +908,123 @@ export function Dashboard({
                   ))
                 )}
               </div>
+
+              {/* ── Daily Todo Checklist ── */}
+              <div className="daily-todo-section">
+                <div className="daily-todo-header">
+                  <div className="card-title-group">
+                    <CheckSquareIcon size={14} />
+                    <h3>Daily Todo</h3>
+                  </div>
+                  {dailyTodos.length > 0 && (
+                    <span className="daily-todo-count">
+                      {dailyTodos.filter((t) => t.is_done_today).length}/{dailyTodos.length} done
+                    </span>
+                  )}
+                </div>
+
+                <form className="local-task-form daily-todo-form" onSubmit={handleCreateDailyTodo}>
+                  <input
+                    className="dash-input"
+                    placeholder="Add a daily or today-only todo..."
+                    value={todoTitle}
+                    onChange={(e) => setTodoTitle(e.target.value)}
+                    maxLength={80}
+                  />
+                  <select
+                    className="dash-select local-task-cat"
+                    value={todoCat}
+                    onChange={(e) => setTodoCat(e.target.value)}
+                  >
+                    <option value="Building">Building</option>
+                    <option value="Learning">Learning</option>
+                  </select>
+                  <button
+                    type="button"
+                    className={`daily-repeat-toggle${todoRecurring ? " active" : ""}`}
+                    onClick={() => setTodoRecurring((v) => !v)}
+                    title={
+                      todoRecurring
+                        ? "Repeats every day (click to make today-only)"
+                        : "Today only (click to repeat every day)"
+                    }
+                  >
+                    <RefreshIcon size={11} />
+                    <span>{todoRecurring ? "Daily" : "Today"}</span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="dash-primary-btn"
+                    disabled={!todoTitle.trim()}
+                    title="Add todo"
+                  >
+                    <PlusIcon size={13} />
+                  </button>
+                </form>
+
+                <div className="daily-todo-list">
+                  {dailyTodos.length === 0 ? (
+                    <div className="empty-state">
+                      No daily todos yet. Add recurring habits or tasks for today.
+                    </div>
+                  ) : (
+                    dailyTodos.map((todo) => (
+                      <div
+                        key={todo.id}
+                        className={`daily-todo-item${todo.is_done_today ? " done" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className={`daily-todo-check${todo.is_done_today ? " checked" : ""}`}
+                          onClick={() => onToggleDailyTodo(todo.id)}
+                          title={todo.is_done_today ? "Mark incomplete" : "Mark done for today"}
+                        >
+                          {todo.is_done_today && <CheckIcon size={11} />}
+                        </button>
+                        <div className="daily-todo-body">
+                          <span className="daily-todo-title">{todo.title}</span>
+                          <span
+                            className={`daily-todo-badge${
+                              todo.is_recurring ? " recurring" : " today-only"
+                            }`}
+                          >
+                            {todo.is_recurring ? "Daily" : "Today"}
+                          </span>
+                        </div>
+                        <div className="upcoming-actions">
+                          {!todo.is_done_today && (
+                            <button
+                              type="button"
+                              className="pick-item-btn"
+                              title={`Start a ${
+                                preferredMinutes > 0 ? `${preferredMinutes}m` : "Open"
+                              } focus session on this todo`}
+                              onClick={() =>
+                                onQuickStart(todo.category, todo.title, preferredMinutes)
+                              }
+                            >
+                              <span>Start</span>
+                              <ArrowRightIcon size={12} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="upcoming-ignore-btn"
+                            title={
+                              todo.is_recurring
+                                ? "Delete recurring daily todo"
+                                : "Delete todo"
+                            }
+                            onClick={() => onDeleteDailyTodo(todo.id)}
+                          >
+                            <XIcon size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
           </div>
         </section>
 
@@ -728,6 +1037,20 @@ export function Dashboard({
                 <h2>Screen Time</h2>
               </div>
               <div className="usage-header-right">
+                <div className="device-filter-toggle" role="group" aria-label="Device filter">
+                  {(["desktop", "phone", "all"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`device-filter-btn${
+                        usageDeviceFilter === mode ? " active" : ""
+                      }`}
+                      onClick={() => setUsageDeviceFilter(mode)}
+                    >
+                      {mode === "desktop" ? "Desktop" : mode === "phone" ? "Phone" : "All"}
+                    </button>
+                  ))}
+                </div>
                 <span
                   className={`ext-status-pill${extensionConnected ? " live" : ""}`}
                   title={
@@ -739,15 +1062,264 @@ export function Dashboard({
                   <span className="ext-status-dot" />
                   <span>{extensionConnected ? "Extension live" : "Apps only"}</span>
                 </span>
-                {todayUsage && todayUsage.total_tracked_secs > 0 && (
+                {usageDeviceFilter === "desktop" && todayUsage && todayUsage.total_tracked_secs > 0 && (
                   <span className="muted-count">
                     {formatDuration(todayUsage.total_tracked_secs)} today
+                  </span>
+                )}
+                {usageDeviceFilter === "phone" && phoneUsage && phoneUsage.total_tracked_secs > 0 && (
+                  <span className="muted-count">
+                    {formatDuration(phoneUsage.total_tracked_secs)} today
+                  </span>
+                )}
+                {usageDeviceFilter === "all" && (
+                  <span className="muted-count">
+                    {formatDuration(
+                      (todayUsage?.total_tracked_secs ?? 0) +
+                        (phoneUsage?.total_tracked_secs ?? 0)
+                    )}{" "}
+                    today
                   </span>
                 )}
               </div>
             </div>
 
-            {!todayUsage || todayUsage.apps.length === 0 ? (
+            {usageDeviceFilter === "phone" ? (
+              !phoneUsage || phoneUsage.apps.length === 0 ? (
+                <div className="phone-sync-empty">
+                  <div className="empty-state" style={{ paddingBottom: 6 }}>
+                    No phone screen time synced today yet.
+                  </div>
+                  <div className="phone-sync-hint">
+                    <span>Sync locally from the Android app (no cloud servers):</span>
+                    {localSyncInfo?.lan_ip && (
+                      <code>http://{localSyncInfo.lan_ip}:{localSyncInfo.port}</code>
+                    )}
+                    <code>http://127.0.0.1:{localSyncInfo?.port ?? 47322} (via ADB)</code>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="usage-insight-box">
+                    <div className="usage-summary-row">
+                      <span className="usage-pill-stat">
+                        Most time: <strong>{phoneUsage.apps[0].app_name}</strong> (
+                        {formatDuration(phoneUsage.apps[0].total_secs)})
+                      </span>
+                      <span className="usage-pill-stat productive">
+                        Productive: {formatDuration(phoneUsage.productive_secs)}
+                      </span>
+                      {phoneUsage.distracting_secs > 0 && (
+                        <span className="usage-pill-stat">
+                          Distracting: {formatDuration(phoneUsage.distracting_secs)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="usage-bars">
+                    {(() => {
+                      const maxSecs = phoneUsage.apps[0].total_secs || 1;
+                      return phoneUsage.apps.map((app) => {
+                        const pct = Math.max(4, Math.round((app.total_secs / maxSecs) * 100));
+                        const fillClass =
+                          app.classification === "productive"
+                            ? "prod"
+                            : app.classification === "distracting"
+                              ? "distracting"
+                              : "neutral";
+                        return (
+                          <div key={app.package_name} className="usage-bar-row">
+                            <div className="usage-bar-meta">
+                              {app.icon_url && (
+                                <img
+                                  src={app.icon_url}
+                                  alt=""
+                                  className="usage-app-icon"
+                                  onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                  }}
+                                />
+                              )}
+                              <span className="usage-exe" title={app.package_name}>
+                                {app.app_name}
+                              </span>
+                              <span className="device-source-tag phone">Phone</span>
+                              <span className="usage-time">
+                                {formatDuration(app.total_secs)}
+                              </span>
+                            </div>
+                            <div className="usage-track">
+                              <div
+                                className={`usage-fill ${fillClass}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                </>
+              )
+            ) : usageDeviceFilter === "all" ? (
+              (() => {
+                const combinedProd =
+                  (todayUsage?.productive_secs ?? 0) +
+                  (phoneUsage?.productive_secs ?? 0);
+                const combinedDist =
+                  (todayUsage?.distracting_secs ?? 0) +
+                  (phoneUsage?.distracting_secs ?? 0);
+                const groupMap = new Map<
+                  string,
+                  {
+                    key: string;
+                    name: string;
+                    secs: number;
+                    desktopSecs: number;
+                    phoneSecs: number;
+                    cls: string;
+                    iconUrl: string | null;
+                  }
+                >();
+
+                const addToGroup = (
+                  rawId: string,
+                  name: string,
+                  secs: number,
+                  cls: string,
+                  iconUrl: string | null,
+                  device: "desktop" | "phone"
+                ) => {
+                  const groupKey = normalizeAppGroupKey(name, rawId);
+                  const existing = groupMap.get(groupKey);
+                  if (!existing) {
+                    groupMap.set(groupKey, {
+                      key: groupKey,
+                      name,
+                      secs,
+                      desktopSecs: device === "desktop" ? secs : 0,
+                      phoneSecs: device === "phone" ? secs : 0,
+                      cls,
+                      iconUrl,
+                    });
+                  } else {
+                    existing.secs += secs;
+                    if (device === "desktop") existing.desktopSecs += secs;
+                    else existing.phoneSecs += secs;
+                    if (!existing.iconUrl && iconUrl) existing.iconUrl = iconUrl;
+                    if (cls === "distracting" || (cls === "productive" && existing.cls === "neutral")) {
+                      existing.cls = cls;
+                    }
+                    // Prefer clean capitalized name over raw domain/exe
+                    if (existing.name.includes(".") && !name.includes(".")) {
+                      existing.name = name;
+                    }
+                  }
+                };
+
+                for (const a of todayUsage?.apps ?? []) {
+                  addToGroup(
+                    a.exe_name,
+                    a.display_name || a.exe_name,
+                    a.total_secs,
+                    a.classification ?? "neutral",
+                    a.icon_url ?? null,
+                    "desktop"
+                  );
+                }
+                for (const a of phoneUsage?.apps ?? []) {
+                  addToGroup(
+                    a.package_name,
+                    a.app_name,
+                    a.total_secs,
+                    a.classification,
+                    a.icon_url ?? null,
+                    "phone"
+                  );
+                }
+
+                const mergedApps = Array.from(groupMap.values()).sort(
+                  (a, b) => b.secs - a.secs
+                );
+
+                if (mergedApps.length === 0) {
+                  return (
+                    <div className="empty-state">
+                      No desktop or phone screen time tracked today yet.
+                    </div>
+                  );
+                }
+
+                const maxSecs = mergedApps[0].secs || 1;
+                return (
+                  <>
+                    <div className="usage-insight-box">
+                      <div className="usage-summary-row">
+                        <span className="usage-pill-stat">
+                          Most time: <strong>{mergedApps[0].name}</strong> (
+                          {formatDuration(mergedApps[0].secs)})
+                        </span>
+                        <span className="usage-pill-stat productive">
+                          Productive: {formatDuration(combinedProd)}
+                        </span>
+                        {combinedDist > 0 && (
+                          <span className="usage-pill-stat">
+                            Distracting: {formatDuration(combinedDist)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="usage-bars">
+                      {mergedApps.map((item) => {
+                        const pct = Math.max(4, Math.round((item.secs / maxSecs) * 100));
+                        const fillClass =
+                          item.cls === "productive"
+                            ? "prod"
+                            : item.cls === "distracting"
+                              ? "distracting"
+                              : "neutral";
+                        return (
+                          <div key={item.key} className="usage-bar-row">
+                            <div className="usage-bar-meta">
+                              {item.iconUrl && (
+                                <img
+                                  src={item.iconUrl}
+                                  alt=""
+                                  className="usage-app-icon"
+                                  onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                  }}
+                                />
+                              )}
+                              <span className="usage-exe">{item.name}</span>
+                              {item.desktopSecs > 0 && (
+                                <span className="device-source-tag desktop">
+                                  Desktop{item.phoneSecs > 0 ? ` ${formatDuration(item.desktopSecs)}` : ""}
+                                </span>
+                              )}
+                              {item.phoneSecs > 0 && (
+                                <span className="device-source-tag phone">
+                                  Phone{item.desktopSecs > 0 ? ` ${formatDuration(item.phoneSecs)}` : ""}
+                                </span>
+                              )}
+                              <span className="usage-time">
+                                {formatDuration(item.secs)}
+                              </span>
+                            </div>
+                            <div className="usage-track">
+                              <div
+                                className={`usage-fill ${fillClass}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()
+            ) : !todayUsage || todayUsage.apps.length === 0 ? (
               <div className="empty-state">
                 Tracking your active apps &amp; websites.
               </div>
@@ -1606,7 +2178,7 @@ export function Dashboard({
                   <span className="muted-count">{distractingItems.length} blocked</span>
                 </div>
                 <p className="section-desc">
-                  Opening any app or site below prompts you to close it or snooze 5m.
+                  Opening any app or site below during a focus session prompts you to close it, allow it for the session, or snooze.
                 </p>
                 <form
                   className="local-task-form"
@@ -1788,6 +2360,55 @@ export function Dashboard({
                     ))
                   )}
                 </div>
+              </div>
+            </section>
+
+            <section className="dash-col">
+              <div className="dash-card">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <TrashIcon size={16} />
+                    <h2>Phone Screen Time</h2>
+                  </div>
+                </div>
+                <p className="section-desc">
+                  Remove all phone app usage data synced to this PC. You can re-sync anytime from the Android app.
+                </p>
+                {!confirmForgetPhone ? (
+                  <button
+                    type="button"
+                    className="dash-secondary-btn small"
+                    onClick={() => setConfirmForgetPhone(true)}
+                  >
+                    Forget phone screen time
+                  </button>
+                ) : (
+                  <div className="oauth-form" style={{ gap: 8 }}>
+                    <p className="setup-hint" style={{ margin: 0 }}>
+                      Are you sure? This deletes all synced phone screen time from this PC.
+                    </p>
+                    <div className="form-actions">
+                      <button
+                        type="button"
+                        className="dash-primary-btn"
+                        style={{ background: "#B91C1C" }}
+                        onClick={async () => {
+                          await onClearPhoneUsage?.();
+                          setConfirmForgetPhone(false);
+                        }}
+                      >
+                        Yes, forget
+                      </button>
+                      <button
+                        type="button"
+                        className="dash-secondary-btn small"
+                        onClick={() => setConfirmForgetPhone(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           </div>

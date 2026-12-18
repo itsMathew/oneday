@@ -121,6 +121,29 @@ fn create_schema(conn: &Connection) -> Result<()> {
             created_at  TEXT    NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS daily_todos (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            title               TEXT    NOT NULL,
+            category            TEXT    NOT NULL DEFAULT 'Building',
+            is_recurring        INTEGER NOT NULL DEFAULT 0,
+            task_date           TEXT    NOT NULL,
+            last_completed_date TEXT,
+            created_at          TEXT    NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS phone_usage (
+            date           TEXT    NOT NULL,
+            device_id      TEXT    NOT NULL,
+            device_name    TEXT    NOT NULL DEFAULT 'Phone',
+            package_name   TEXT    NOT NULL,
+            app_name       TEXT    NOT NULL,
+            total_secs     INTEGER NOT NULL DEFAULT 0,
+            classification TEXT    NOT NULL DEFAULT 'neutral',
+            icon_url       TEXT,
+            updated_at     TEXT    NOT NULL,
+            PRIMARY KEY (date, device_id, package_name)
+        );
+
         CREATE TABLE IF NOT EXISTS distracting_items (
             name       TEXT PRIMARY KEY,
             created_at TEXT NOT NULL
@@ -141,6 +164,17 @@ fn create_schema(conn: &Connection) -> Result<()> {
     let _ = conn.execute(
         "ALTER TABLE ignored_upcoming_items ADD COLUMN source TEXT NOT NULL DEFAULT ''",
         [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE phone_usage ADD COLUMN icon_url TEXT",
+        [],
+    );
+
+    // Prune focus_events older than 30 days to keep DB size bounded
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    let _ = conn.execute(
+        "DELETE FROM focus_events WHERE timestamp < ?1",
+        params![cutoff],
     );
     Ok(())
 }
@@ -433,25 +467,25 @@ fn flush_batch(conn: &DbHandle, batch: &mut Vec<FocusEvent>) {
     // Drain the batch first so we don't hold a borrow on `batch` while `guard` is live
     let events: Vec<FocusEvent> = batch.drain(..).collect();
 
-    let guard = conn.lock().unwrap();
-
-    // Use execute_batch inside a manual transaction block
-    // We build one large INSERT via prepared statement + loop
-    let _ = guard.execute_batch("BEGIN;");
-    for ev in &events {
-        let _ = guard.execute(
-            "INSERT INTO focus_events (session_id, exe_name, window_title, state, timestamp)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+    let mut guard = conn.lock().unwrap();
+    let Ok(tx) = guard.transaction() else {
+        return;
+    };
+    if let Ok(mut stmt) = tx.prepare_cached(
+        "INSERT INTO focus_events (session_id, exe_name, window_title, state, timestamp)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    ) {
+        for ev in &events {
+            let _ = stmt.execute(params![
                 ev.session_id,
                 ev.exe_name,
                 ev.window_title,
                 ev.state_label,
                 ev.timestamp,
-            ],
-        );
+            ]);
+        }
     }
-    let _ = guard.execute_batch("COMMIT;");
+    let _ = tx.commit();
 }
 
 // ── Local Per-App Usage Tracking (LAN-sync-ready) ────────────────────────────
@@ -677,6 +711,305 @@ pub fn delete_local_task(conn: &DbHandle, id: i64) -> Result<()> {
     conn.lock()
         .unwrap()
         .execute("DELETE FROM local_tasks WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// ── Daily Todos (Recurring & Today-only) ─────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyTodoItem {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub is_recurring: bool,
+    pub is_done_today: bool,
+    pub task_date: String,
+    pub created_at: String,
+}
+
+fn today_local_date() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn list_daily_todos(conn: &DbHandle) -> Result<Vec<DailyTodoItem>> {
+    let today = today_local_date();
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT id, title, category, is_recurring, task_date, last_completed_date, created_at
+         FROM daily_todos
+         WHERE is_recurring = 1 OR task_date = ?1
+         ORDER BY (CASE WHEN last_completed_date = ?1 THEN 1 ELSE 0 END) ASC, is_recurring DESC, id DESC",
+    )?;
+    let rows = stmt.query_map(params![today], |row| {
+        let is_rec: i64 = row.get(3)?;
+        let last_done: Option<String> = row.get(5)?;
+        Ok(DailyTodoItem {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            category: row.get(2)?,
+            is_recurring: is_rec != 0,
+            is_done_today: last_done.as_deref() == Some(today.as_str()),
+            task_date: row.get(4)?,
+            created_at: row.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn insert_daily_todo(
+    conn: &DbHandle,
+    title: &str,
+    category: &str,
+    is_recurring: bool,
+) -> Result<DailyTodoItem> {
+    let today = today_local_date();
+    let now = chrono::Utc::now().to_rfc3339();
+    let clean_title = title.trim();
+    let clean_cat = if category.trim().is_empty() {
+        "Building"
+    } else {
+        category.trim()
+    };
+    let guard = conn.lock().unwrap();
+    guard.execute(
+        "INSERT INTO daily_todos (title, category, is_recurring, task_date, last_completed_date, created_at)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+        params![clean_title, clean_cat, if is_recurring { 1 } else { 0 }, today, now],
+    )?;
+    let id = guard.last_insert_rowid();
+    Ok(DailyTodoItem {
+        id,
+        title: clean_title.to_string(),
+        category: clean_cat.to_string(),
+        is_recurring,
+        is_done_today: false,
+        task_date: today,
+        created_at: now,
+    })
+}
+
+pub fn toggle_daily_todo(conn: &DbHandle, id: i64) -> Result<DailyTodoItem> {
+    let today = today_local_date();
+    let guard = conn.lock().unwrap();
+    let (title, category, is_rec, task_date, last_done, created_at): (
+        String,
+        String,
+        i64,
+        String,
+        Option<String>,
+        String,
+    ) = guard.query_row(
+        "SELECT title, category, is_recurring, task_date, last_completed_date, created_at
+         FROM daily_todos WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        },
+    )?;
+
+    let currently_done = last_done.as_deref() == Some(today.as_str());
+    let next_done: Option<&str> = if currently_done {
+        None
+    } else {
+        Some(today.as_str())
+    };
+    guard.execute(
+        "UPDATE daily_todos SET last_completed_date = ?1 WHERE id = ?2",
+        params![next_done, id],
+    )?;
+
+    Ok(DailyTodoItem {
+        id,
+        title,
+        category,
+        is_recurring: is_rec != 0,
+        is_done_today: !currently_done,
+        task_date,
+        created_at,
+    })
+}
+
+pub fn delete_daily_todo(conn: &DbHandle, id: i64) -> Result<()> {
+    conn.lock()
+        .unwrap()
+        .execute("DELETE FROM daily_todos WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// ── Phone Usage (Synced locally from Android) ────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneAppUsageInput {
+    pub package_name: String,
+    pub app_name: String,
+    pub total_secs: i64,
+    #[serde(default = "default_neutral_classification")]
+    pub classification: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+}
+
+fn default_neutral_classification() -> String {
+    "neutral".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneAppUsageItem {
+    pub package_name: String,
+    pub app_name: String,
+    pub total_secs: i64,
+    pub classification: String,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneUsageReport {
+    pub date: String,
+    pub device_name: String,
+    pub total_tracked_secs: i64,
+    pub productive_secs: i64,
+    pub neutral_secs: i64,
+    pub distracting_secs: i64,
+    pub apps: Vec<PhoneAppUsageItem>,
+    pub last_synced_at: Option<String>,
+}
+
+pub fn upsert_phone_usage_batch(
+    conn: &DbHandle,
+    device_id: &str,
+    device_name: &str,
+    date: &str,
+    apps: &[PhoneAppUsageInput],
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let clean_device = if device_id.trim().is_empty() {
+        "android-phone"
+    } else {
+        device_id.trim()
+    };
+    let clean_name = if device_name.trim().is_empty() {
+        "Phone"
+    } else {
+        device_name.trim()
+    };
+
+    let mut guard = conn.lock().unwrap();
+    let tx = guard.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO phone_usage (date, device_id, device_name, package_name, app_name, total_secs, classification, icon_url, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(date, device_id, package_name) DO UPDATE SET
+                 device_name = excluded.device_name,
+                 app_name = excluded.app_name,
+                 total_secs = excluded.total_secs,
+                 classification = excluded.classification,
+                 icon_url = COALESCE(excluded.icon_url, phone_usage.icon_url),
+                 updated_at = excluded.updated_at",
+        )?;
+        for app in apps {
+            if app.total_secs <= 0 || app.package_name.trim().is_empty() {
+                continue;
+            }
+            let cls = match app.classification.as_str() {
+                "productive" | "neutral" | "distracting" => app.classification.as_str(),
+                _ => "neutral",
+            };
+            let icon = app.icon_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            stmt.execute(params![
+                date,
+                clean_device,
+                clean_name,
+                app.package_name.trim(),
+                app.app_name.trim(),
+                app.total_secs,
+                cls,
+                icon,
+                now
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn get_phone_usage_report(conn: &DbHandle, date: Option<&str>) -> Result<PhoneUsageReport> {
+    let target_date = date
+        .map(|s| s.to_string())
+        .unwrap_or_else(today_local_date);
+    let guard = conn.lock().unwrap();
+    let mut stmt = guard.prepare(
+        "SELECT package_name, app_name, total_secs, classification, device_name, updated_at, icon_url
+         FROM phone_usage
+         WHERE date = ?1
+         ORDER BY total_secs DESC",
+    )?;
+    let rows = stmt.query_map(params![target_date], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+
+    let mut apps = Vec::new();
+    let mut total = 0i64;
+    let mut prod = 0i64;
+    let mut neut = 0i64;
+    let mut dist = 0i64;
+    let mut dev_name = "Phone".to_string();
+    let mut last_synced: Option<String> = None;
+
+    for r in rows {
+        let (pkg, name, secs, cls, dname, updated, icon_url) = r?;
+        dev_name = dname;
+        if last_synced.as_ref().map_or(true, |prev| updated > *prev) {
+            last_synced = Some(updated);
+        }
+        total += secs;
+        match cls.as_str() {
+            "productive" => prod += secs,
+            "distracting" => dist += secs,
+            _ => neut += secs,
+        }
+        apps.push(PhoneAppUsageItem {
+            package_name: pkg,
+            app_name: name,
+            total_secs: secs,
+            classification: cls,
+            icon_url,
+        });
+    }
+
+    Ok(PhoneUsageReport {
+        date: target_date,
+        device_name: dev_name,
+        total_tracked_secs: total,
+        productive_secs: prod,
+        neutral_secs: neut,
+        distracting_secs: dist,
+        apps,
+        last_synced_at: last_synced,
+    })
+}
+
+pub fn clear_phone_usage(conn: &DbHandle) -> Result<()> {
+    conn.lock().unwrap().execute("DELETE FROM phone_usage", [])?;
     Ok(())
 }
 
@@ -1004,41 +1337,54 @@ fn is_builtin_neutral(lower: &str) -> bool {
     )
 }
 
+pub struct UsageWriteBatch {
+    pub deltas: Vec<AppUsageDelta>,
+    pub ack: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
 pub fn write_usage_deltas(conn: &DbHandle, device_id: &str, deltas: &[AppUsageDelta]) {
     if deltas.is_empty() {
         return;
     }
     let default_date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let now = chrono::Utc::now().to_rfc3339();
-    let guard = conn.lock().unwrap();
-    let _ = guard.execute_batch("BEGIN;");
-    for d in deltas {
-        if d.exe_name.trim().is_empty() || d.seconds <= 0 {
-            continue;
+    let mut guard = conn.lock().unwrap();
+    let Ok(tx) = guard.transaction() else {
+        return;
+    };
+    if let Ok(mut stmt) = tx.prepare_cached(
+        "INSERT INTO app_usage_daily (device_id, usage_date, exe_name, intent_category, total_secs, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(device_id, usage_date, exe_name, intent_category)
+         DO UPDATE SET
+            total_secs = app_usage_daily.total_secs + excluded.total_secs,
+            updated_at = excluded.updated_at",
+    ) {
+        for d in deltas {
+            if d.exe_name.trim().is_empty() || d.seconds <= 0 {
+                continue;
+            }
+            let date = d.usage_date.as_deref().unwrap_or(&default_date);
+            let _ = stmt.execute(params![device_id, date, d.exe_name, d.intent_category, d.seconds, now]);
         }
-        let date = d.usage_date.as_deref().unwrap_or(&default_date);
-        let _ = guard.execute(
-            "INSERT INTO app_usage_daily (device_id, usage_date, exe_name, intent_category, total_secs, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(device_id, usage_date, exe_name, intent_category)
-             DO UPDATE SET
-                total_secs = app_usage_daily.total_secs + excluded.total_secs,
-                updated_at = excluded.updated_at",
-            params![device_id, date, d.exe_name, d.intent_category, d.seconds, now],
-        );
     }
-    let _ = guard.execute_batch("COMMIT;");
+    let _ = tx.commit();
 }
 
 /// Spawn a background writer that upserts batched per-app usage deltas into SQLite.
 pub fn spawn_usage_writer(
     conn: DbHandle,
     device_id: String,
-    mut rx: mpsc::Receiver<Vec<AppUsageDelta>>,
+    mut rx: mpsc::Receiver<UsageWriteBatch>,
 ) {
     tauri::async_runtime::spawn(async move {
-        while let Some(deltas) = rx.recv().await {
-            write_usage_deltas(&conn, &device_id, &deltas);
+        while let Some(batch) = rx.recv().await {
+            if !batch.deltas.is_empty() {
+                write_usage_deltas(&conn, &device_id, &batch.deltas);
+            }
+            if let Some(ack) = batch.ack {
+                let _ = ack.send(());
+            }
         }
     });
 }
@@ -1058,7 +1404,7 @@ pub fn get_weekly_usage_trend(conn: &DbHandle, device_id: &str) -> Result<Vec<Da
     for offset in (0..7).rev() {
         let d = today - chrono::Duration::days(offset);
         let date_str = d.format("%Y-%m-%d").to_string();
-        let rep = get_usage_report_for_date(conn, device_id, &date_str)?;
+        let rep = get_usage_report_for_date_inner(conn, device_id, &date_str, false)?;
         out.push(DailyTrendPoint {
             date: date_str,
             productive_secs: rep.productive_secs,
@@ -1094,6 +1440,16 @@ pub fn get_usage_report_for_date(
     conn: &DbHandle,
     device_id: &str,
     date_str: &str,
+) -> Result<TodayUsageReport> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    get_usage_report_for_date_inner(conn, device_id, date_str, date_str == today)
+}
+
+fn get_usage_report_for_date_inner(
+    conn: &DbHandle,
+    device_id: &str,
+    date_str: &str,
+    include_fragmentation: bool,
 ) -> Result<TodayUsageReport> {
     use std::collections::HashMap;
 
@@ -1310,8 +1666,12 @@ pub fn get_usage_report_for_date(
 
     apps.sort_by(|a, b| b.total_secs.cmp(&a.total_secs));
 
-    // Detect context-switching fragmentation in the last 20 minutes
-    let fragmentation = compute_recent_fragmentation(&guard, &metadata_map);
+    // Detect context-switching fragmentation in the last 20 minutes (today only)
+    let fragmentation = if include_fragmentation {
+        compute_recent_fragmentation(&guard, &metadata_map, &classifications)
+    } else {
+        None
+    };
 
     Ok(TodayUsageReport {
         date,
@@ -1326,9 +1686,18 @@ pub fn get_usage_report_for_date(
     })
 }
 
+fn is_productive_exe(lower: &str, classifications: &HashMap<String, i64>) -> bool {
+    match classifications.get(lower).copied() {
+        Some(1) => true,
+        Some(0) | Some(2) => false,
+        _ => is_builtin_productive(lower),
+    }
+}
+
 fn compute_recent_fragmentation(
     conn: &Connection,
     metadata_map: &HashMap<String, (String, Option<String>)>,
+    classifications: &HashMap<String, i64>,
 ) -> Option<FragmentationInsight> {
     let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(20)).to_rfc3339();
     let mut stmt = conn
@@ -1361,7 +1730,7 @@ fn compute_recent_fragmentation(
 
     for i in 0..events.len() {
         let (ref exe, ts) = events[i];
-        if is_builtin_productive(exe) {
+        if is_productive_exe(exe, classifications) {
             *prod_counts.entry(exe.clone()).or_insert(0) += 1;
             let next_ts = events
                 .get(i + 1)
@@ -1372,7 +1741,7 @@ fn compute_recent_fragmentation(
                 longest_streak = dur;
             }
             if let Some((ref next_exe, _)) = events.get(i + 1) {
-                if next_exe != exe && !is_builtin_productive(next_exe) {
+                if next_exe != exe && !is_productive_exe(next_exe, classifications) {
                     switches += 1;
                 }
             }
@@ -1417,4 +1786,61 @@ pub fn get_logged_seconds_by_label(conn: &DbHandle) -> Result<HashMap<String, i6
         out.insert(r.0, r.1);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_db() -> DbHandle {
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+        Arc::new(Mutex::new(conn))
+    }
+
+    #[test]
+    fn close_session_keeps_valid_and_discards_short() {
+        let db = mem_db();
+        let short_id = insert_session(&db, "Building", "Short", 1500).unwrap();
+        close_session(&db, short_id, 10).unwrap();
+
+        let kept_id = insert_session(&db, "Building", "Real work", 1500).unwrap();
+        close_session(&db, kept_id, 120).unwrap();
+
+        let recent = list_recent_sessions(&db, 10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, kept_id);
+        assert_eq!(recent[0].actual_secs, 120);
+    }
+
+    #[test]
+    fn usage_deltas_roundtrip_and_normalize_distracting() {
+        let db = mem_db();
+        write_usage_deltas(
+            &db,
+            "dev-1",
+            &[
+                AppUsageDelta {
+                    exe_name: "code.exe".into(),
+                    intent_category: "Building".into(),
+                    seconds: 120,
+                    usage_date: None,
+                },
+                AppUsageDelta {
+                    exe_name: "youtube.com".into(),
+                    intent_category: "Unassigned".into(),
+                    seconds: 45,
+                    usage_date: None,
+                },
+            ],
+        );
+        seed_default_distracting_items(&db).unwrap();
+        let rep = get_today_usage_report(&db, "dev-1").unwrap();
+        assert_eq!(rep.productive_secs, 120);
+        assert_eq!(rep.distracting_secs, 45);
+        assert_eq!(
+            normalize_distracting_name("https://www.Reddit.com/r/rust?foo=1"),
+            "reddit.com"
+        );
+    }
 }

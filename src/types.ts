@@ -114,3 +114,37 @@ export interface IgnoredScreentimeApp {
   exe_name: string;
   ignored_at: string;
 }
+
+export interface DailyTodo {
+  id: number;
+  title: string;
+  category: string;
+  is_recurring: boolean;
+  is_done_today: boolean;
+  task_date: string;
+  created_at: string;
+}
+
+export interface PhoneAppUsageItem {
+  package_name: string;
+  app_name: string;
+  total_secs: number;
+  classification: "productive" | "neutral" | "distracting" | string;
+  icon_url?: string | null;
+}
+
+export interface PhoneUsageReport {
+  date: string;
+  device_name: string;
+  total_tracked_secs: number;
+  productive_secs: number;
+  neutral_secs: number;
+  distracting_secs: number;
+  apps: PhoneAppUsageItem[];
+  last_synced_at: string | null;
+}
+
+export interface LocalSyncInfo {
+  port: number;
+  lan_ip: string | null;
+}

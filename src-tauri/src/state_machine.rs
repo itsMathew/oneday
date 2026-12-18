@@ -2,7 +2,7 @@
 use crate::browser_listener::{BrowserActivity, BrowserMessage};
 use crate::db::{
     checkpoint_session, close_session, upsert_website_metadata, write_usage_deltas, AppUsageDelta,
-    DbHandle,
+    DbHandle, UsageWriteBatch,
 };
 use crate::win32_watcher::WindowEvent;
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ pub enum EngineCommand {
     TogglePause,
     ExtendTarget(u32),
     SnoozeMinutes(u32),
-    FlushUsage,
+    FlushUsage(Option<tokio::sync::oneshot::Sender<()>>),
     SnoozeBlocker(String),
     ClearBlocker(String),
 }
@@ -164,6 +164,18 @@ fn matches_distracting(set: &HashSet<String>, target: &str) -> bool {
     false
 }
 
+fn is_target_snoozed(snoozed: &HashMap<String, Instant>, target: &str, now: Instant) -> bool {
+    if snoozed.get(target).map_or(false, |until| now < *until) {
+        return true;
+    }
+    if !target.ends_with(".exe") {
+        return snoozed.iter().any(|(d, until)| {
+            now < *until && !d.ends_with(".exe") && target.ends_with(&format!(".{d}"))
+        });
+    }
+    false
+}
+
 // ── Shared mutable engine state ───────────────────────────────────────────────
 
 #[derive(Debug)]
@@ -198,6 +210,7 @@ pub struct EngineInner {
     pub blocker_paused_target: Option<String>,
     pub target_ping_sent: bool,
     pub nudged_apps: HashSet<String>,
+    pub last_logged_window: Option<(isize, String, String)>,
 }
 
 impl EngineInner {
@@ -236,6 +249,7 @@ impl EngineInner {
             blocker_paused_target: None,
             target_ping_sent: false,
             nudged_apps: HashSet::new(),
+            last_logged_window: None,
         }
     }
 
@@ -263,7 +277,7 @@ pub fn spawn_engine(
     mut browser_rx: mpsc::Receiver<BrowserMessage>,
     mut cmd_rx: mpsc::Receiver<EngineCommand>,
     event_tx: mpsc::Sender<FocusEvent>,
-    usage_tx: mpsc::Sender<Vec<AppUsageDelta>>,
+    usage_tx: mpsc::Sender<UsageWriteBatch>,
     distracting_set: Arc<Mutex<HashSet<String>>>,
     exempt_set: Arc<Mutex<HashSet<String>>>,
     db: DbHandle,
@@ -306,7 +320,9 @@ pub fn spawn_engine(
                                 })
                                 .collect();
                             if !deltas.is_empty() {
-                                let _ = usage_tx.send(deltas).await;
+                                let _ = usage_tx
+                                    .send(UsageWriteBatch { deltas, ack: None })
+                                    .await;
                             }
                         }
                     }
@@ -328,7 +344,7 @@ pub fn spawn_engine(
 async fn handle_tick(
     inner: &SharedState,
     event_tx: &mpsc::Sender<FocusEvent>,
-    usage_tx: &mpsc::Sender<Vec<AppUsageDelta>>,
+    usage_tx: &mpsc::Sender<UsageWriteBatch>,
     app: &tauri::AppHandle,
 ) {
     let (emit_state, emit_distraction, emit_gaming_ping, emit_time_up, usage_batch, blocker_prompt) = {
@@ -411,10 +427,9 @@ async fn handle_tick(
                     let set = s.distracting_set.lock().unwrap();
                     matches_distracting(&set, &lower)
                 };
-                let is_snoozed = s
-                    .blocker_snoozed_until
-                    .get(&lower)
-                    .map_or(false, |until| Instant::now() < *until);
+                let now = Instant::now();
+                s.blocker_snoozed_until.retain(|_, until| now < *until);
+                let is_snoozed = is_target_snoozed(&s.blocker_snoozed_until, &lower, now);
 
                 if is_distracting && !is_snoozed && s.active_blocker_target.as_deref() != Some(&lower) {
                     match &s.blocker_candidate {
@@ -514,7 +529,12 @@ async fn handle_tick(
     };
 
     if !usage_batch.is_empty() {
-        let _ = usage_tx.send(usage_batch).await;
+        let _ = usage_tx
+            .send(UsageWriteBatch {
+                deltas: usage_batch,
+                ack: None,
+            })
+            .await;
     }
 
     if let Some((target, is_website)) = blocker_prompt {
@@ -604,6 +624,7 @@ async fn handle_window_event(
             let deltas = s.drain_usage_deltas();
             s.state = SessionState::Unassigned;
             s.is_paused = false;
+            s.last_logged_window = None;
             (sid, elapsed, deltas)
         };
         write_usage_deltas(db, device_id, &deltas);
@@ -618,6 +639,7 @@ async fn handle_window_event(
         let (was_active, sid, elapsed, deltas) = {
             let mut s = inner.lock().unwrap();
             s.is_user_afk = true;
+            s.last_logged_window = None;
             let was_active = matches!(s.state, SessionState::Active { .. });
             if was_active {
                 s.is_paused = true;
@@ -644,6 +666,7 @@ async fn handle_window_event(
         let was_active = {
             let mut s = inner.lock().unwrap();
             s.is_user_afk = true;
+            s.last_logged_window = None;
             let active = matches!(s.state, SessionState::Active { .. });
             if active {
                 s.is_paused = true;
@@ -742,8 +765,22 @@ async fn handle_window_event(
         _ => {}
     }
 
-    // Log the event
-    log_event(inner, event_tx, &ev.exe_name, &ev.window_title, "Active").await;
+    // Deduplicate periodic WM_TIMER foreground refreshes so focus_events only records actual changes
+    let should_log_window = if ev.exe_name.trim().is_empty() {
+        false
+    } else {
+        let mut s = inner.lock().unwrap();
+        let next_key = (ev.hwnd, ev.exe_name.clone(), ev.window_title.clone());
+        if s.last_logged_window.as_ref() == Some(&next_key) {
+            false
+        } else {
+            s.last_logged_window = Some(next_key);
+            true
+        }
+    };
+    if should_log_window {
+        log_event(inner, event_tx, &ev.exe_name, &ev.window_title, "Active").await;
+    }
 }
 
 // ── Browser extension activity handler ────────────────────────────────────────
@@ -792,7 +829,7 @@ async fn handle_command(
     inner: &SharedState,
     cmd: EngineCommand,
     event_tx: &mpsc::Sender<FocusEvent>,
-    usage_tx: &mpsc::Sender<Vec<AppUsageDelta>>,
+    usage_tx: &mpsc::Sender<UsageWriteBatch>,
     app: &tauri::AppHandle,
 ) {
     match cmd {
@@ -987,10 +1024,16 @@ async fn handle_command(
             emit_state_update(inner, app);
         }
 
-        EngineCommand::FlushUsage => {
+        EngineCommand::FlushUsage(ack) => {
             let batch = inner.lock().unwrap().drain_usage_deltas();
-            if !batch.is_empty() {
-                let _ = usage_tx.send(batch).await;
+            if let Err(_) = usage_tx
+                .send(UsageWriteBatch {
+                    deltas: batch,
+                    ack,
+                })
+                .await
+            {
+                // Receiver closed; ack drops automatically
             }
         }
 
@@ -1053,4 +1096,27 @@ async fn log_event(
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
     let _ = event_tx.send(ev).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snooze_matches_exact_and_subdomains() {
+        let now = Instant::now();
+        let mut snoozed = HashMap::new();
+        snoozed.insert("youtube.com".to_string(), now + Duration::from_secs(60));
+        snoozed.insert("steam.exe".to_string(), now + Duration::from_secs(60));
+
+        assert!(is_target_snoozed(&snoozed, "youtube.com", now));
+        assert!(is_target_snoozed(&snoozed, "m.youtube.com", now));
+        assert!(!is_target_snoozed(&snoozed, "notyoutube.com", now));
+        assert!(is_target_snoozed(&snoozed, "steam.exe", now));
+        assert!(!is_target_snoozed(
+            &snoozed,
+            "youtube.com",
+            now + Duration::from_secs(61)
+        ));
+    }
 }

@@ -5,6 +5,7 @@ mod autostart;
 mod browser_listener;
 mod db;
 mod google;
+mod mobile_sync;
 mod msix;
 mod state_machine;
 mod telemetry;
@@ -12,18 +13,21 @@ mod win32_watcher;
 
 use db::{
     add_distracting_item as db_add_distracting_item, add_neutral_item as db_add_neutral_item,
-    close_session, delete_goal, delete_local_task, ensure_app_metadata,
-    get_logged_seconds_by_label, get_or_init_device_id, get_setting, get_today_usage_report,
-    get_usage_report_for_date, get_weekly_usage_trend, ignore_screentime_app as db_ignore_screentime_app,
-    ignore_upcoming_item, insert_goal, insert_local_task, insert_session, list_distracting_items,
+    clear_phone_usage as db_clear_phone_usage, close_session, delete_daily_todo as db_delete_daily_todo, delete_goal, delete_local_task,
+    ensure_app_metadata, get_logged_seconds_by_label, get_or_init_device_id, get_phone_usage_report,
+    get_setting, get_today_usage_report, get_usage_report_for_date, get_weekly_usage_trend,
+    ignore_screentime_app as db_ignore_screentime_app, ignore_upcoming_item, insert_daily_todo,
+    insert_goal, insert_local_task, insert_session, list_daily_todos, list_distracting_items,
     list_goals, list_ignored_screentime_apps, list_ignored_upcoming_ids,
     list_ignored_upcoming_items, list_local_tasks, list_neutral_items, list_recent_sessions,
-    list_usage_dates, list_exempt_blocker_items, open_db, remove_distracting_item as db_remove_distracting_item,
+    list_usage_dates, list_exempt_blocker_items, open_db,
+    remove_distracting_item as db_remove_distracting_item,
     remove_neutral_item as db_remove_neutral_item, rename_session as db_rename_session,
     seed_default_distracting_items, set_app_classification, set_goal_active, set_setting,
-    spawn_event_writer, spawn_usage_writer, unignore_screentime_app, unignore_upcoming_item,
-    write_usage_deltas, AppUsageDelta, DailyTrendPoint, DbHandle, IgnoredScreentimeApp,
-    IgnoredUpcomingItem, LongTermGoal, SessionSummary, TodayUsageReport,
+    spawn_event_writer, spawn_usage_writer, toggle_daily_todo as db_toggle_daily_todo,
+    unignore_screentime_app, unignore_upcoming_item, write_usage_deltas, DailyTodoItem,
+    DailyTrendPoint, DbHandle, IgnoredScreentimeApp, IgnoredUpcomingItem, LongTermGoal,
+    PhoneUsageReport, SessionSummary, TodayUsageReport, UsageWriteBatch,
 };
 use google::{GoogleStatus, UpcomingItem};
 use state_machine::{spawn_engine, EngineCommand, SessionState, SharedState};
@@ -105,16 +109,18 @@ async fn start_session(
 
 #[tauri::command]
 async fn stop_session(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    // Determine elapsed and category for DB & telemetry
-    let (session_id, elapsed, category) = {
+    // Determine elapsed and category for DB & telemetry, and clear current_session_id
+    // so RunEvent::Exit does not re-close an already finished session with elapsed=0.
+    let (engine_sid, elapsed, category) = {
         let engine = state.engine_state.lock().unwrap();
         let sid = engine.session_id;
         let elapsed = engine.elapsed_seconds as i64;
         let cat = engine.category.clone();
         (sid, elapsed, cat)
     };
+    let tracked_sid = state.current_session_id.lock().unwrap().take();
 
-    if let Some(sid) = session_id {
+    if let Some(sid) = tracked_sid.or(engine_sid) {
         close_session(&state.db, sid, elapsed).map_err(|e| e.to_string())?;
         state.telemetry.track(
             "session_ended",
@@ -186,7 +192,7 @@ async fn switch_to_chilling(state: tauri::State<'_, AppState>) -> Result<(), Str
 
 #[tauri::command]
 async fn switch_category(category: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let (elapsed, old_label, old_target) = {
+    let (elapsed, old_cat, old_label, old_target) = {
         let s = state.engine_state.lock().unwrap();
         let (lbl, tgt) = match &s.state {
             SessionState::Active {
@@ -196,11 +202,18 @@ async fn switch_category(category: String, state: tauri::State<'_, AppState>) ->
             } => (task_label.clone(), *target_minutes),
             _ => (s.label.clone(), s.target_minutes),
         };
-        (s.elapsed_seconds as i64, lbl, tgt)
+        (s.elapsed_seconds as i64, s.category.clone(), lbl, tgt)
     };
 
     if let Some(old_sid) = state.current_session_id.lock().unwrap().take() {
         let _ = close_session(&state.db, old_sid, elapsed);
+        state.telemetry.track(
+            "session_ended",
+            Some(serde_json::json!({
+                "category": old_cat,
+                "duration_minutes": elapsed / 60,
+            })),
+        );
     }
 
     let new_label = if matches!(category.as_str(), "Gaming" | "Chilling") {
@@ -213,6 +226,14 @@ async fn switch_category(category: String, state: tauri::State<'_, AppState>) ->
     let new_sid = insert_session(&state.db, &category, &new_label, (new_target as i64) * 60)
         .map_err(|e| e.to_string())?;
     *state.current_session_id.lock().unwrap() = Some(new_sid);
+
+    state.telemetry.track(
+        "session_started",
+        Some(serde_json::json!({
+            "category": category,
+            "target_minutes": new_target,
+        })),
+    );
 
     state
         .cmd_tx
@@ -308,13 +329,50 @@ async fn get_recent_sessions(
     list_recent_sessions(&state.db, 200).map_err(|e| e.to_string())
 }
 
+async fn flush_usage_and_wait(cmd_tx: &mpsc::Sender<EngineCommand>) {
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    if cmd_tx
+        .send(EngineCommand::FlushUsage(Some(ack_tx)))
+        .await
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), ack_rx).await;
+    }
+}
+
 #[tauri::command]
 async fn get_today_usage(
     state: tauri::State<'_, AppState>,
 ) -> Result<TodayUsageReport, String> {
-    let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    flush_usage_and_wait(&state.cmd_tx).await;
     get_today_usage_report(&state.db, &state.device_id).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct LocalSyncInfo {
+    port: u16,
+    lan_ip: Option<String>,
+}
+
+#[tauri::command]
+async fn get_phone_usage(
+    date: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<PhoneUsageReport, String> {
+    get_phone_usage_report(&state.db, date.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_local_sync_info() -> Result<LocalSyncInfo, String> {
+    Ok(LocalSyncInfo {
+        port: mobile_sync::MOBILE_SYNC_PORT,
+        lan_ip: mobile_sync::get_local_lan_ip(),
+    })
+}
+
+#[tauri::command]
+async fn clear_phone_usage(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    db_clear_phone_usage(&state.db).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -329,16 +387,14 @@ async fn get_usage_for_date(
 ) -> Result<TodayUsageReport, String> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     if date == today {
-        let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        flush_usage_and_wait(&state.cmd_tx).await;
     }
     get_usage_report_for_date(&state.db, &state.device_id, &date).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn get_weekly_trend(state: tauri::State<'_, AppState>) -> Result<Vec<DailyTrendPoint>, String> {
-    let _ = state.cmd_tx.send(EngineCommand::FlushUsage).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    flush_usage_and_wait(&state.cmd_tx).await;
     get_weekly_usage_trend(&state.db, &state.device_id).map_err(|e| e.to_string())
 }
 
@@ -414,6 +470,42 @@ async fn add_local_task(
         suggested_category: row.category,
         logged_secs,
     })
+}
+
+#[tauri::command]
+async fn get_daily_todos(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<DailyTodoItem>, String> {
+    list_daily_todos(&state.db).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_daily_todo(
+    title: String,
+    category: String,
+    is_recurring: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<DailyTodoItem, String> {
+    if title.trim().is_empty() {
+        return Err("Todo title cannot be empty".to_string());
+    }
+    insert_daily_todo(&state.db, &title, &category, is_recurring).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toggle_daily_todo(
+    id: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<DailyTodoItem, String> {
+    db_toggle_daily_todo(&state.db, id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_daily_todo(
+    id: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    db_delete_daily_todo(&state.db, id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -906,7 +998,7 @@ async fn resize_window_pill(
     let scale = monitor.scale_factor();
 
     let w = (244.0 * scale) as u32;
-    let h = (220.0 * scale) as u32;
+    let h = (284.0 * scale) as u32;
     let pill_w = (48.0 * scale) as i32;
     let pill_h = (48.0 * scale) as i32;
 
@@ -1078,7 +1170,7 @@ pub fn run() {
 
             // ── Channels ─────────────────────────────────────────────────────
             let (event_tx, event_rx) = mpsc::channel::<state_machine::FocusEvent>(512);
-            let (usage_tx, usage_rx) = mpsc::channel::<Vec<AppUsageDelta>>(128);
+            let (usage_tx, usage_rx) = mpsc::channel::<UsageWriteBatch>(128);
             let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>(64);
 
             // Start batched event & usage writers
@@ -1132,6 +1224,13 @@ pub fn run() {
 
             // ── Spawn local browser extension listener (127.0.0.1:47321) ───
             let browser_rx = browser_listener::spawn_browser_listener(pending_tab_close_domain.clone());
+
+            // ── Spawn local mobile sync listener (0.0.0.0:47322) ────────────
+            mobile_sync::spawn_mobile_sync_server(
+                app_handle.clone(),
+                db.clone(),
+                device_id.clone(),
+            );
 
             // ── Spawn state machine engine ───────────────────────────────────
             let engine_state = spawn_engine(
@@ -1319,6 +1418,9 @@ pub fn run() {
             get_recent_sessions,
             rename_session,
             get_today_usage,
+            get_phone_usage,
+            get_local_sync_info,
+            clear_phone_usage,
             get_usage_dates,
             get_usage_for_date,
             get_weekly_trend,
@@ -1344,6 +1446,10 @@ pub fn run() {
             disconnect_google,
             get_upcoming_items,
             add_local_task,
+            get_daily_todos,
+            add_daily_todo,
+            toggle_daily_todo,
+            delete_daily_todo,
             save_upcoming_order,
             get_autostart,
             set_autostart,

@@ -11,11 +11,14 @@ import { OnboardingTour } from "./components/OnboardingTour";
 import { readLastIntent, saveLastIntent } from "./lastIntent";
 import type {
   AppMode,
+  DailyTodo,
   ExtensionStatus,
   GoogleStatus,
   IgnoredScreentimeApp,
   IgnoredUpcomingItem,
+  LocalSyncInfo,
   LongTermGoal,
+  PhoneUsageReport,
   SessionState,
   SessionSummary,
   TodayUsageReport,
@@ -76,12 +79,18 @@ export default function App() {
     DEFAULT_GOOGLE_STATUS
   );
   const [upcomingItems, setUpcomingItems] = useState<UpcomingItem[]>([]);
+  const [dailyTodos, setDailyTodos] = useState<DailyTodo[]>([]);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const sessionStateRef = useRef<SessionState | null>(null);
+  sessionStateRef.current = sessionState;
 
   const [goals, setGoals] = useState<LongTermGoal[]>([]);
   const [recentSessions, setRecentSessions] = useState<SessionSummary[]>([]);
   const [todayUsage, setTodayUsage] = useState<TodayUsageReport | null>(null);
+  const [phoneUsage, setPhoneUsage] = useState<PhoneUsageReport | null>(null);
+  const [localSyncInfo, setLocalSyncInfo] = useState<LocalSyncInfo | null>(null);
   const [ignoredUpcoming, setIgnoredUpcoming] = useState<IgnoredUpcomingItem[]>([]);
   const [ignoredScreentime, setIgnoredScreentime] = useState<IgnoredScreentimeApp[]>([]);
   const [distractingItems, setDistractingItems] = useState<string[]>([]);
@@ -122,6 +131,9 @@ export default function App() {
         distracting,
         neutral,
         items,
+        todos,
+        phoneRep,
+        syncInfo,
         autoEnabled,
         trayEnabled,
         hideGamingEnabled,
@@ -142,6 +154,9 @@ export default function App() {
           setGoogleError(String(err));
           return [] as UpcomingItem[];
         }),
+        invoke<DailyTodo[]>("get_daily_todos").catch(() => [] as DailyTodo[]),
+        invoke<PhoneUsageReport>("get_phone_usage").catch(() => null),
+        invoke<LocalSyncInfo>("get_local_sync_info").catch(() => null),
         invoke<boolean>("get_autostart"),
         invoke<boolean>("get_close_to_tray"),
         invoke<boolean>("get_hide_island_gaming").catch(() => false),
@@ -162,6 +177,9 @@ export default function App() {
       setDistractingItems(distracting);
       setNeutralItems(neutral);
       setUpcomingItems(items);
+      setDailyTodos(todos);
+      if (phoneRep) setPhoneUsage(phoneRep);
+      if (syncInfo) setLocalSyncInfo(syncInfo);
       setAutostart(autoEnabled);
       setCloseToTray(trayEnabled);
       setHideIslandGaming(hideGamingEnabled);
@@ -256,6 +274,7 @@ export default function App() {
     });
 
     const p3 = listen("afk-resumed", () => {
+      if (modeRef.current !== "timer-pill") return;
       setNudgeReason("afk");
       transitionTo("nudge-card", "resize_window_nudge");
     });
@@ -311,6 +330,12 @@ export default function App() {
       transitionTo("timer-pill", "resize_window_pill");
     });
 
+    const p9 = listen("phone-usage-updated", () => {
+      invoke<PhoneUsageReport>("get_phone_usage")
+        .then((rep) => setPhoneUsage(rep))
+        .catch(() => {});
+    });
+
     // Pull current state on mount
     invoke<SessionState>("get_session_state")
       .then((state) => {
@@ -334,6 +359,7 @@ export default function App() {
       p6.then((f) => f());
       p7.then((f) => f());
       p8.then((f) => f());
+      p9.then((f) => f());
     };
   }, [refreshDashboardData, transitionTo]);
 
@@ -497,7 +523,11 @@ export default function App() {
     });
   }, [refreshDashboardData, transitionTo]);
 
-  // Esc never destroys anything: it just returns an overlay to the pill.
+  const handleReturnToPill = useCallback(() => {
+    transitionTo("timer-pill", "resize_window_pill");
+  }, [transitionTo]);
+
+  // Esc never destroys anything: it just returns an overlay or picker cleanly.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -508,18 +538,41 @@ export default function App() {
       } else if (modeRef.current === "nudge-card") {
         e.preventDefault();
         handleCollapse();
+      } else if (modeRef.current === "intent-picker") {
+        e.preventDefault();
+        if (sessionStateRef.current?.kind === "Active") {
+          transitionTo("timer-pill", "resize_window_pill");
+        } else {
+          transitionTo("dashboard", "resize_window_dashboard", () => {
+            refreshDashboardData();
+          });
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleCollapse, returnAfterBlocker]);
+  }, [handleCollapse, refreshDashboardData, returnAfterBlocker, transitionTo]);
 
   // ── Dashboard handlers ────────────────────────────────────────────────────
 
-  const handleToggleAutostart = useCallback(async (enabled: boolean) => {
-    const res = await invoke<boolean>("set_autostart", { enabled });
-    setAutostart(res);
+  const runAction = useCallback(async (fn: () => Promise<void>) => {
+    try {
+      setActionError(null);
+      await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   }, []);
+
+  const handleToggleAutostart = useCallback(
+    async (enabled: boolean) => {
+      await runAction(async () => {
+        const res = await invoke<boolean>("set_autostart", { enabled });
+        setAutostart(res);
+      });
+    },
+    [runAction]
+  );
 
   const handleToggleCloseToTray = useCallback(async (enabled: boolean) => {
     const res = await invoke<boolean>("set_close_to_tray", { enabled });
@@ -680,50 +733,127 @@ export default function App() {
 
   const handleAddLocalTask = useCallback(
     async (title: string, category: string) => {
-      const created = await invoke<UpcomingItem>("add_local_task", {
-        title,
-        category,
-      });
-      setUpcomingItems((prev) => {
-        const next = [created, ...prev];
-        invoke("save_upcoming_order", {
-          order: next.map((i) => i.id),
-        }).catch(() => {});
-        return next;
+      await runAction(async () => {
+        const created = await invoke<UpcomingItem>("add_local_task", {
+          title,
+          category,
+        });
+        setUpcomingItems((prev) => {
+          const next = [created, ...prev];
+          invoke("save_upcoming_order", {
+            order: next.map((i) => i.id),
+          }).catch(() => {});
+          return next;
+        });
       });
     },
-    []
+    [runAction]
   );
 
-  const handleAddDistractingItem = useCallback(async (name: string) => {
-    const updated = await invoke<string[]>("add_distracting_item", { name });
-    setDistractingItems(updated);
+  const handleRefreshDailyTodos = useCallback(async () => {
+    const todos = await invoke<DailyTodo[]>("get_daily_todos").catch(
+      () => [] as DailyTodo[]
+    );
+    setDailyTodos(todos);
   }, []);
 
-  const handleRemoveDistractingItem = useCallback(async (name: string) => {
-    const updated = await invoke<string[]>("remove_distracting_item", { name });
-    setDistractingItems(updated);
-  }, []);
+  const handleAddDailyTodo = useCallback(
+    async (title: string, category: string, isRecurring: boolean) => {
+      await runAction(async () => {
+        await invoke<DailyTodo>("add_daily_todo", {
+          title,
+          category,
+          isRecurring,
+        });
+        const todos = await invoke<DailyTodo[]>("get_daily_todos");
+        setDailyTodos(todos);
+      });
+    },
+    [runAction]
+  );
 
-  const handleAddNeutralItem = useCallback(async (name: string) => {
-    const updated = await invoke<string[]>("add_neutral_item", { name });
-    setNeutralItems(updated);
-    const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
-    if (usage) setTodayUsage(usage);
-  }, []);
+  const handleToggleDailyTodo = useCallback(
+    async (id: number) => {
+      await runAction(async () => {
+        await invoke<DailyTodo>("toggle_daily_todo", { id });
+        const todos = await invoke<DailyTodo[]>("get_daily_todos");
+        setDailyTodos(todos);
+      });
+    },
+    [runAction]
+  );
 
-  const handleRemoveNeutralItem = useCallback(async (name: string) => {
-    const updated = await invoke<string[]>("remove_neutral_item", { name });
-    setNeutralItems(updated);
-    const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
-    if (usage) setTodayUsage(usage);
-  }, []);
+  const handleDeleteDailyTodo = useCallback(
+    async (id: number) => {
+      await runAction(async () => {
+        await invoke("delete_daily_todo", { id });
+        setDailyTodos((prev) => prev.filter((t) => t.id !== id));
+      });
+    },
+    [runAction]
+  );
 
-  const handleRenameSession = useCallback(async (sessionId: number, label: string) => {
-    await invoke("rename_session", { sessionId, label });
-    const sessions = await invoke<SessionSummary[]>("get_recent_sessions").catch(() => null);
-    if (sessions) setRecentSessions(sessions);
-  }, []);
+  const handleClearPhoneUsage = useCallback(async () => {
+    await runAction(async () => {
+      await invoke("clear_phone_usage");
+      setPhoneUsage(null);
+    });
+  }, [runAction]);
+
+  const handleAddDistractingItem = useCallback(
+    async (name: string) => {
+      await runAction(async () => {
+        const updated = await invoke<string[]>("add_distracting_item", { name });
+        setDistractingItems(updated);
+      });
+    },
+    [runAction]
+  );
+
+  const handleRemoveDistractingItem = useCallback(
+    async (name: string) => {
+      await runAction(async () => {
+        const updated = await invoke<string[]>("remove_distracting_item", { name });
+        setDistractingItems(updated);
+      });
+    },
+    [runAction]
+  );
+
+  const handleAddNeutralItem = useCallback(
+    async (name: string) => {
+      await runAction(async () => {
+        const updated = await invoke<string[]>("add_neutral_item", { name });
+        setNeutralItems(updated);
+        const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
+        if (usage) setTodayUsage(usage);
+      });
+    },
+    [runAction]
+  );
+
+  const handleRemoveNeutralItem = useCallback(
+    async (name: string) => {
+      await runAction(async () => {
+        const updated = await invoke<string[]>("remove_neutral_item", { name });
+        setNeutralItems(updated);
+        const usage = await invoke<TodayUsageReport>("get_today_usage").catch(() => null);
+        if (usage) setTodayUsage(usage);
+      });
+    },
+    [runAction]
+  );
+
+  const handleRenameSession = useCallback(
+    async (sessionId: number, label: string) => {
+      await runAction(async () => {
+        await invoke("rename_session", { sessionId, label });
+        const sessions = await invoke<SessionSummary[]>("get_recent_sessions").catch(() => null);
+        if (sessions) setRecentSessions(sessions);
+      });
+    },
+    [runAction]
+  );
 
   const handleCloseDistractingTarget = useCallback(async () => {
     const t = blockerTarget?.target;
@@ -793,6 +923,9 @@ export default function App() {
       {mode === "dashboard" && (
         <>
           <Dashboard
+            sessionState={sessionState}
+            actionError={actionError}
+            onClearActionError={() => setActionError(null)}
             googleStatus={googleStatus}
             upcomingItems={upcomingItems}
             loadingGoogle={loadingGoogle}
@@ -800,6 +933,8 @@ export default function App() {
             goals={goals}
             recentSessions={recentSessions}
             todayUsage={todayUsage}
+            phoneUsage={phoneUsage}
+            localSyncInfo={localSyncInfo}
             ignoredUpcoming={ignoredUpcoming}
             ignoredScreentime={ignoredScreentime}
             distractingItems={distractingItems}
@@ -836,8 +971,16 @@ export default function App() {
             onRenameSession={handleRenameSession}
             onReorderUpcoming={handleReorderUpcoming}
             onAddLocalTask={handleAddLocalTask}
+            dailyTodos={dailyTodos}
+            onAddDailyTodo={handleAddDailyTodo}
+            onToggleDailyTodo={handleToggleDailyTodo}
+            onDeleteDailyTodo={handleDeleteDailyTodo}
+            onClearPhoneUsage={handleClearPhoneUsage}
             onOpenPicker={handleOpenPicker}
             onQuickStart={handleStart}
+            onTogglePause={handleTogglePause}
+            onEndSession={handleEndSession}
+            onReturnToPill={handleReturnToPill}
             preferredMinutes={readLastIntent()?.minutes ?? 25}
           />
           {showOnboarding && (
@@ -892,6 +1035,14 @@ export default function App() {
           onHideToTray={() => {
             getCurrentWindow().hide().catch(() => {});
           }}
+          dailyTodos={dailyTodos}
+          onAddDailyTodo={handleAddDailyTodo}
+          onToggleDailyTodo={handleToggleDailyTodo}
+          onDeleteDailyTodo={handleDeleteDailyTodo}
+          onRefreshDailyTodos={handleRefreshDailyTodos}
+          onStartTodoFocus={(todo) =>
+            handleStart(todo.category, todo.title, readLastIntent()?.minutes ?? 25)
+          }
         />
       )}
 
@@ -908,6 +1059,7 @@ export default function App() {
           onEndSession={handleEndSession}
           onSwitchChilling={handleSwitchChilling}
           onSnooze={handleSnooze}
+          onAllowForSession={handleAllowForSession}
           onClose={handleCollapse}
         />
       )}
