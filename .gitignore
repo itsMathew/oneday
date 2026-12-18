@@ -58,3 +58,9 @@ desktop.ini
 
 # Development certificate
 devcert.pfx
+
+# Android local config & build outputs
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
